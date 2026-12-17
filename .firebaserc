@@ -1,5 +1,7 @@
 {
   "projects": {
-    "default": "demo-party-game"
+    "default": "demo-party-game",
+    "test": "funfollowme-group-game-test",
+    "production": "funfollowme-group-game-prod"
   }
 }

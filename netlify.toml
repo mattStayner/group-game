@@ -1,6 +1,27 @@
 [build]
-  command = "npm run build"
+  command = "node scripts/deploy-backend.mjs && npm run build"
   publish = "dist"
+
+# Site settings (set in Netlify, not here):
+# production branch = production
+# branch deploys = test only
+# main does not deploy
+
+[context.test.environment]
+  VITE_FIREBASE_EMULATOR = "false"
+  VITE_FIREBASE_API_KEY = "AIzaSyBTk6om8pMWY9lRCt6pGjJoxyjTmjkFN_4"
+  VITE_FIREBASE_AUTH_DOMAIN = "funfollowme-group-game-test.firebaseapp.com"
+  VITE_FIREBASE_DATABASE_URL = "https://funfollowme-group-game-test-default-rtdb.firebaseio.com"
+  VITE_FIREBASE_PROJECT_ID = "funfollowme-group-game-test"
+  VITE_FIREBASE_APP_ID = "1:814060514563:web:11a04c21cdb7550e598d36"
+
+[context.production.environment]
+  VITE_FIREBASE_EMULATOR = "false"
+  VITE_FIREBASE_API_KEY = "AIzaSyBqAtOP2DqAd7jI9UfU3H0O0_tvofQdKhs"
+  VITE_FIREBASE_AUTH_DOMAIN = "funfollowme-group-game-prod.firebaseapp.com"
+  VITE_FIREBASE_DATABASE_URL = "https://funfollowme-group-game-prod-default-rtdb.firebaseio.com"
+  VITE_FIREBASE_PROJECT_ID = "funfollowme-group-game-prod"
+  VITE_FIREBASE_APP_ID = "1:188483352278:web:4854988d749fa35fdd3b77"
 
 [[redirects]]
   from = "/*"

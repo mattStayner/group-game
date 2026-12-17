@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "emulators": "firebase emulators:start --only auth,database --project demo-party-game",
-    "test:rules": "firebase emulators:exec --only database --project demo-party-game \"node scripts/rules-test.mjs\""
+    "test:rules": "firebase emulators:exec --only database --project demo-party-game \"node scripts/rules-test.mjs\"",
+    "deploy:backend": "node scripts/deploy-backend.mjs"
   },
   "dependencies": {
     "firebase": "^11.10.0",
