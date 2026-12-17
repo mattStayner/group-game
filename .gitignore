@@ -8,3 +8,6 @@ firebase-debug.log
 firebase-debug.*.log
 ui-debug.log
 *.log
+
+# Local Netlify folder
+.netlify
