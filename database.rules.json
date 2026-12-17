@@ -1,0 +1,58 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      "$code": {
+        ".read": "auth != null && $code.matches(/^[A-Z]{4}$/)",
+        ".write": "auth != null && $code.matches(/^[A-Z]{4}$/) && ((!newData.exists() && data.exists() && (data.child('hostUid').val() === auth.uid || data.child('createdAt').val() + 86400000 < now)) || (newData.exists() && newData.child('hostUid').val() === auth.uid && ((!data.exists() && newData.child('createdAt').val() <= now + 60000 && newData.child('createdAt').val() + 300000 >= now) || (data.exists() && data.child('createdAt').val() + 86400000 < now && newData.child('createdAt').val() <= now + 60000 && newData.child('createdAt').val() + 300000 >= now) || (data.child('hostUid').val() === auth.uid && data.child('createdAt').val() + 86400000 > now && newData.child('createdAt').val() === data.child('createdAt').val()))))",
+        ".validate": "newData.hasChildren(['hostUid', 'status', 'phase', 'round', 'prompt', 'createdAt']) && newData.child('hostUid').isString() && newData.child('hostUid').val().length > 0 && newData.child('hostUid').val().length <= 128 && newData.child('status').isString() && newData.child('status').val().matches(/^(lobby|live|ended)$/) && newData.child('phase').isString() && newData.child('phase').val().matches(/^(lobby|round|ended)$/) && newData.child('round').isNumber() && newData.child('round').val() >= 0 && newData.child('round').val() <= 999 && newData.child('prompt').isString() && newData.child('prompt').val().length <= 200 && newData.child('createdAt').isNumber()",
+        "hostUid": {
+          ".write": "auth != null && $code.matches(/^[A-Z]{4}$/) && newData.val() === auth.uid && (!data.exists() || data.val() === auth.uid || data.parent().child('createdAt').val() + 86400000 < now)",
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 128"
+        },
+        "createdAt": {
+          ".write": "auth != null && $code.matches(/^[A-Z]{4}$/) && newData.isNumber() && newData.val() <= now + 60000 && newData.val() + 300000 >= now && newData.parent().child('hostUid').val() === auth.uid && (!data.exists() || data.parent().child('createdAt').val() + 86400000 < now)",
+          ".validate": "newData.isNumber()"
+        },
+        "status": {
+          ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",
+          ".validate": "newData.isString() && newData.val().matches(/^(lobby|live|ended)$/)"
+        },
+        "phase": {
+          ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",
+          ".validate": "newData.isString() && newData.val().matches(/^(lobby|round|ended)$/)"
+        },
+        "round": {
+          ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 999"
+        },
+        "prompt": {
+          ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",
+          ".validate": "newData.isString() && newData.val().length <= 200"
+        },
+        "players": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && root.child('rooms').child($code).child('hostUid').exists() && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",
+            ".validate": "!newData.exists() || (newData.hasChildren(['name', 'connected', 'joinedAt']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 24 && newData.child('connected').isBoolean() && newData.child('joinedAt').isNumber() && newData.child('joinedAt').val() > 0)",
+            "name": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 24"
+            },
+            "connected": {
+              ".validate": "newData.isBoolean()"
+            },
+            "joinedAt": {
+              ".validate": "newData.isNumber() && newData.val() > 0"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}
