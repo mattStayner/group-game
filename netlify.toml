@@ -7,9 +7,12 @@
 # branch deploys = test only
 # main does not deploy
 
+# VITE_FIREBASE_API_KEY is set in Netlify, not here.
+# test branch -> branch context "test"
+# production -> production context
+
 [context.test.environment]
   VITE_FIREBASE_EMULATOR = "false"
-  VITE_FIREBASE_API_KEY = "AIzaSyBTk6om8pMWY9lRCt6pGjJoxyjTmjkFN_4"
   VITE_FIREBASE_AUTH_DOMAIN = "funfollowme-group-game-test.firebaseapp.com"
   VITE_FIREBASE_DATABASE_URL = "https://funfollowme-group-game-test-default-rtdb.firebaseio.com"
   VITE_FIREBASE_PROJECT_ID = "funfollowme-group-game-test"
@@ -17,7 +20,6 @@
 
 [context.production.environment]
   VITE_FIREBASE_EMULATOR = "false"
-  VITE_FIREBASE_API_KEY = "AIzaSyBqAtOP2DqAd7jI9UfU3H0O0_tvofQdKhs"
   VITE_FIREBASE_AUTH_DOMAIN = "funfollowme-group-game-prod.firebaseapp.com"
   VITE_FIREBASE_DATABASE_URL = "https://funfollowme-group-game-prod-default-rtdb.firebaseio.com"
   VITE_FIREBASE_PROJECT_ID = "funfollowme-group-game-prod"
