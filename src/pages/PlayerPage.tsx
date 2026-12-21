@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { cleanPlayCode } from "../lib/codes";
 import {
@@ -76,6 +76,10 @@ export function PlayerPage() {
   const [name, setName] = useState(() => readPlayerSession()?.name ?? "");
   const [photo, setPhoto] = useState<string | null>(null);
   const [showNames, setShowNames] = useState(false);
+  const [showSelfiePrompt, setShowSelfiePrompt] = useState(false);
+  const nameDialogRef = useRef<HTMLDialogElement>(null);
+  const selfieDialogRef = useRef<HTMLDialogElement>(null);
+  const selfieFromPrompt = useRef(false);
   const [session, setSession] = useState<PlayerSession | null>(null);
   const [booting, setBooting] = useState(resumeTarget !== null);
   const [error, setError] = useState<string | null>(null);
@@ -112,12 +116,31 @@ export function PlayerPage() {
     };
   }, [resumeTarget]);
 
+  async function register(nextPhoto: string | null) {
+    setBusy(true);
+    setError(null);
+    try {
+      setSession(await joinRoom(code, name, nextPhoto));
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onSelfie(file: File | undefined) {
     if (!file) return;
     setBusy(true);
     setError(null);
     try {
-      setPhoto(await compressSelfie(file));
+      const nextPhoto = await compressSelfie(file);
+      setPhoto(nextPhoto);
+      if (selfieFromPrompt.current) {
+        selfieFromPrompt.current = false;
+        setShowSelfiePrompt(false);
+        await register(nextPhoto);
+        return;
+      }
     } catch (err) {
       setError(describeError(err));
     } finally {
@@ -128,18 +151,10 @@ export function PlayerPage() {
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
     if (!photo) {
-      setError("Take a selfie photo to register.");
+      setShowSelfiePrompt(true);
       return;
     }
-    setBusy(true);
-    setError(null);
-    try {
-      setSession(await joinRoom(code, name, photo));
-    } catch (err) {
-      setError(describeError(err));
-    } finally {
-      setBusy(false);
-    }
+    await register(photo);
   }
 
   async function run(action: () => Promise<void>) {
@@ -163,6 +178,26 @@ export function PlayerPage() {
     () => new Set(players.map((player) => player.name.toLowerCase())),
     [players],
   );
+
+  useEffect(() => {
+    const dialog = nameDialogRef.current;
+    if (!dialog) return;
+    if (showNames) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [showNames]);
+
+  useEffect(() => {
+    const dialog = selfieDialogRef.current;
+    if (!dialog) return;
+    if (showSelfiePrompt) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [showSelfiePrompt]);
 
   return (
     <main className="shell player-shell">
@@ -201,32 +236,105 @@ export function PlayerPage() {
             maxLength={NAME_MAX}
             onChange={(event) => setName(event.target.value)}
           />
-          <button type="button" className="secondary" onClick={() => setShowNames((open) => !open)}>
-            {showNames ? "Hide name ideas" : "Need a name?"}
+          <button type="button" className="name-hint" onClick={() => setShowNames(true)}>
+            Help me think of a fun name
           </button>
-          {showNames ? (
+          <dialog
+            ref={nameDialogRef}
+            className="name-dialog"
+            aria-labelledby="name-dialog-title"
+            onClose={() => setShowNames(false)}
+            onClick={(event) => {
+              if (event.target === nameDialogRef.current) setShowNames(false);
+            }}
+          >
+            <h2 id="name-dialog-title">Pick a fun cover name</h2>
             <div className="name-picks">
               {COVER_NAMES.filter((option) => !takenNames.has(option.toLowerCase())).map((option) => (
-                <button key={option} type="button" className="secondary" onClick={() => setName(option)}>
+                <button
+                  key={option}
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    setName(option);
+                    setShowNames(false);
+                  }}
+                >
                   {option}
                 </button>
               ))}
             </div>
-          ) : null}
+            <button type="button" className="secondary" onClick={() => setShowNames(false)}>
+              Close
+            </button>
+          </dialog>
           <label htmlFor="selfie">Selfie</label>
           <input
             id="selfie"
+            className="sr-only"
             data-testid="selfie-input"
             type="file"
             accept="image/*"
             capture="user"
-            onChange={(event) => void onSelfie(event.target.files?.[0])}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              void onSelfie(file);
+            }}
           />
+          <label htmlFor="selfie" className="file-button">Take Selfie</label>
           {photo ? <img className="selfie-preview" src={photo} alt="Your selfie preview" /> : null}
+          <dialog
+            ref={selfieDialogRef}
+            className="name-dialog selfie-dialog"
+            aria-labelledby="selfie-dialog-title"
+            onClose={() => {
+              selfieFromPrompt.current = false;
+              setShowSelfiePrompt(false);
+            }}
+            onClick={(event) => {
+              if (event.target === selfieDialogRef.current) setShowSelfiePrompt(false);
+            }}
+          >
+            <h2 id="selfie-dialog-title">Add a selfie if you can</h2>
+            <p className="muted">
+              A selfie helps other agents recognize you. If this device can take one, add it now. If not, you can register without it.
+            </p>
+            <div className="selfie-dialog-actions">
+              <label
+                htmlFor="selfie"
+                className="file-button"
+                onClick={() => {
+                  selfieFromPrompt.current = true;
+                }}
+              >
+                Take selfie
+              </label>
+              <button
+                type="button"
+                data-testid="skip-selfie"
+                disabled={busy}
+                onClick={() => {
+                  selfieFromPrompt.current = false;
+                  setShowSelfiePrompt(false);
+                  void register(null);
+                }}
+              >
+                Continue without selfie
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setShowSelfiePrompt(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </dialog>
           <button
             type="submit"
             data-testid="join"
-            disabled={busy || code.length !== 4 || name.trim().length === 0 || !photo}
+            disabled={busy || code.length !== 4 || name.trim().length === 0}
           >
             {busy ? "Registering…" : "Register"}
           </button>

@@ -18,6 +18,7 @@ import {
   THANK_YOU_MESSAGE,
 } from "./content";
 import { assignContacts, assignRoles, buildResults, huntPickCount } from "./game";
+import { placeholderSelfie } from "./photo";
 import { auth, configError, db } from "./firebase";
 import type {
   AgentSecret,
@@ -309,10 +310,10 @@ async function ensureAgentCode(code: string, uid: string): Promise<string> {
   return nextCode;
 }
 
-export async function joinRoom(code: string, name: string, photo: string): Promise<PlayerSession> {
+export async function joinRoom(code: string, name: string, photo?: string | null): Promise<PlayerSession> {
   const roomCode = cleanCode(code);
   const displayName = cleanName(name);
-  const selfie = cleanPhoto(photo);
+  const selfie = photo ? cleanPhoto(photo) : placeholderSelfie(displayName);
   const user = await ensureUser();
   const roomSnap = await get(ref(database(), `rooms/${roomCode}`));
   if (!roomSnap.exists()) throw new Error("That room code doesn't exist.");

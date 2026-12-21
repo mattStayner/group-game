@@ -16,6 +16,22 @@ function loadImage(file: File): Promise<HTMLImageElement> {
   });
 }
 
+export function placeholderSelfie(name: string): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = 240;
+  canvas.height = 240;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Could not prepare a portrait.");
+  context.fillStyle = "#2c1d13";
+  context.fillRect(0, 0, 240, 240);
+  context.fillStyle = "#ffd166";
+  context.font = "bold 112px 'Segoe UI', sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText((name.trim().slice(0, 1) || "?").toUpperCase(), 120, 128);
+  return canvas.toDataURL("image/jpeg", 0.72);
+}
+
 export async function compressSelfie(file: File): Promise<string> {
   if (!file.type.startsWith("image/")) {
     throw new Error("Take a selfie photo to register.");
