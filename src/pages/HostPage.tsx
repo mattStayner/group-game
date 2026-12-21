@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
-import { GAME_TITLE, STATION_IDS, THANK_YOU_MESSAGE } from "../lib/content";
+import { AWARD_SHOWS, GAME_TITLE, PODIUM_PLACES, STATION_IDS, THANK_YOU_MESSAGE } from "../lib/content";
 import { emulatorMode } from "../lib/firebase";
-import { stationLabel } from "../lib/game";
+import { awardShowAt, nextAwardStep, podiumPlaces, rowValue, stationLabel } from "../lib/game";
 import {
   claimHostRoom,
   connectedPlayers,
@@ -14,7 +14,11 @@ import {
   startRound,
 } from "../lib/rooms";
 import { useRoom, useStationSecrets } from "../lib/useRoom";
-import type { AwardResult, ConnectedPlayer, Room, ScoreRow } from "../types";
+import type { ConnectedPlayer, Room, RoomResults } from "../types";
+
+
+
+const AWARD_STEP_KEY = "party.awardStep";
 
 function phaseLabel(room: Room | null): string {
   const phase = room?.phase ?? "lobby";
@@ -30,6 +34,25 @@ function phaseLabel(room: Room | null): string {
   return "Ended";
 }
 
+function GroupBoard({ room, players }: { room: Room; players: ConnectedPlayer[] }) {
+  const teams = Object.entries(room.teams ?? {});
+  return (
+    <div className="group-board" data-testid="group-board">
+      {teams.map(([teamId, members], index) => {
+        const startId = room.starts?.[teamId];
+        const group = players.filter((player) => members[player.uid]);
+        return (
+          <section key={teamId} className="group-card">
+            <h2>Group {index + 1}</h2>
+            <p className="muted">{startId ? `Start at ${stationLabel(startId)}` : "Station TBD"}</p>
+            <DossierGrid players={group} />
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
 function DossierGrid({ players }: { players: ConnectedPlayer[] }) {
   if (players.length === 0) return <p className="muted">Waiting for agents to register.</p>;
   return (
@@ -37,32 +60,70 @@ function DossierGrid({ players }: { players: ConnectedPlayer[] }) {
       {players.map((player) => (
         <li key={player.uid} className="dossier">
           <img src={player.photo} alt="" />
-          <p>{player.name}</p>
+          <p title={player.name}>{player.name}</p>
         </li>
       ))}
     </ul>
   );
 }
 
-function WinnerRow({ title, rows }: { title: string; rows: Array<ScoreRow | AwardResult> }) {
+function awardStepKey(code: string) {
+  return `${AWARD_STEP_KEY}.${code}`;
+}
+
+function PodiumReveal({
+  results,
+  step,
+}: {
+  results?: RoomResults;
+  step: number;
+}) {
+  const { beat, show } = awardShowAt(step);
+  const rows = results?.[show.id] ?? [];
+  const podium = podiumPlaces(rows);
+  const revealed = PODIUM_PLACES.filter((item) => {
+    if (beat < 1) return false;
+    if (item.place === 3) return beat >= 1 && podium.third.length > 0;
+    if (item.place === 2) return beat >= 2 && podium.second.length > 0;
+    return beat >= 3 && podium.first.length > 0;
+  });
+  const winnersFor = (place: 1 | 2 | 3) =>
+    place === 1 ? podium.first : place === 2 ? podium.second : podium.third;
+  const hasAny = podium.first.length + podium.second.length + podium.third.length > 0;
+
   return (
-    <section className="award-block">
-      <h2>{title}</h2>
-      {rows.length === 0 ? <p className="muted">No votes yet.</p> : null}
-      <ul className="winner-list">
-        {rows.map((row) => (
-          <li key={row.uid}>
-            <img src={row.photo} alt="" />
-            <div>
-              <p className="winner-name">{row.name}</p>
-              <p className="muted">
-                {"score" in row ? `${row.score} pts` : `${row.votes} ${row.votes === 1 ? "vote" : "votes"}`}
-              </p>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </section>
+    <div className="podium-reveal" data-testid="award-reveal">
+      <p className="muted">
+        Category {AWARD_SHOWS.findIndex((item) => item.id === show.id) + 1} of {AWARD_SHOWS.length}
+      </p>
+      {beat === 0 ? (
+        <p className="dance-call">
+          {hasAny ? "Tap Next to reveal third place, then second, then first." : "No winner for this category."}
+        </p>
+      ) : null}
+      {revealed.map((item) => (
+        <section key={item.place} className={item.place === 1 ? "podium-place first" : "podium-place"}>
+          <p className="place-label">
+            <span aria-hidden="true">{item.emoji}</span> {item.label}
+          </p>
+          <ul className="winner-list">
+            {winnersFor(item.place).map((row) => (
+              <li key={row.uid}>
+                <img src={row.photo} alt="" />
+                <div>
+                  <p className="winner-name">{row.name}</p>
+                  <p className="muted">
+                    {"score" in row
+                      ? `${rowValue(row)} pts`
+                      : `${rowValue(row)} ${rowValue(row) === 1 ? "vote" : "votes"}`}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
   );
 }
 
@@ -73,6 +134,7 @@ export function HostPage() {
   const [copied, setCopied] = useState(false);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [showCodes, setShowCodes] = useState(false);
+  const [awardStep, setAwardStep] = useState(0);
   const { room, error: roomError } = useRoom(code);
   const { stations, error: stationError } = useStationSecrets(code, true);
 
@@ -118,6 +180,17 @@ export function HostPage() {
   const players = registeredPlayers(room);
   const liveCount = connectedPlayers(room).length;
   const phase = room?.phase ?? "lobby";
+
+  useEffect(() => {
+    if (!code) return;
+    if (phase === "awards") {
+      const stored = Number(sessionStorage.getItem(awardStepKey(code)) ?? "0");
+      setAwardStep(Number.isFinite(stored) && stored >= 0 ? stored : 0);
+      return;
+    }
+    setAwardStep(0);
+    sessionStorage.removeItem(awardStepKey(code));
+  }, [code, phase]);
   const doubles = useMemo(() => {
     if (!room?.reveal?.doubles) return [];
     return players.filter((player) => room.reveal?.doubles[player.uid]);
@@ -177,6 +250,13 @@ export function HostPage() {
                 </div>
                 {qrUrl ? <img className="qr" src={qrUrl} alt={`QR code to join room ${code}`} /> : null}
               </>
+            ) : phase === "awards" ? (
+              <>
+                <p className="kicker" data-testid="host-phase">{phaseLabel(room)}</p>
+                <h1 className="tv-prompt" data-testid="host-prompt">
+                  {awardShowAt(awardStep).show.emoji} {awardShowAt(awardStep).show.title}
+                </h1>
+              </>
             ) : (
               <>
                 <p className="kicker" data-testid="host-phase">{phaseLabel(room)}</p>
@@ -201,19 +281,13 @@ export function HostPage() {
               </div>
             ) : null}
 
-            {phase === "awards" && room?.results ? (
-              <div className="awards-grid">
-                <WinnerRow title="Top mixer" rows={room.results.mixer} />
-                <WinnerRow title="Station champ" rows={room.results.stations} />
-                <WinnerRow title="Overall winner" rows={room.results.overall} />
-                <WinnerRow title="Best dressed spy" rows={room.results.dressed} />
-                <WinnerRow title="Best actor" rows={room.results.actor} />
-                <WinnerRow title="Best sidekick" rows={room.results.sidekick} />
-                <WinnerRow title="Most likely to blow their cover" rows={room.results.cover} />
-              </div>
+            {phase === "awards" ? <PodiumReveal results={room?.results} step={awardStep} /> : null}
+
+            {phase === "round2" && room?.teams ? (
+              <GroupBoard room={room} players={players} />
             ) : null}
 
-            {phase !== "reveal" && phase !== "awards" ? (
+            {phase !== "reveal" && phase !== "awards" && phase !== "round2" ? (
               <>
                 <div className="panel-head dossier-head">
                   <h2>Dossiers</h2>
@@ -222,6 +296,10 @@ export function HostPage() {
                 <p className="muted">{liveCount} phones connected</p>
                 <DossierGrid players={players} />
               </>
+            ) : null}
+
+            {phase === "round2" ? (
+              <p className="muted">{liveCount} phones connected</p>
             ) : null}
           </section>
 
@@ -240,7 +318,20 @@ export function HostPage() {
                 type="button"
                 data-testid="next"
                 disabled={busy || phase === "lobby" || phase === "ended"}
-                onClick={() => room && void run(() => nextPhase(code, room))}
+                onClick={() => {
+                  if (!room) return;
+                  if (phase === "awards") {
+                    const next = nextAwardStep(awardStep, room.results);
+                    if (next === null) {
+                      void run(() => endRoom(code));
+                      return;
+                    }
+                    setAwardStep(next);
+                    sessionStorage.setItem(awardStepKey(code), String(next));
+                    return;
+                  }
+                  void run(() => nextPhase(code, room));
+                }}
               >
                 Next
               </button>

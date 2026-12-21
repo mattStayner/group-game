@@ -18,12 +18,29 @@ export type AgentRole = "spy" | "double";
 
 export type PlayerVotes = Partial<Record<VoteCategory, string>>;
 
+export type AskOutcome = "ally" | "other";
+
+export type HandshakeStatus = "pending" | "accepted";
+
+export type Handshake = {
+  from: string;
+  status: HandshakeStatus;
+  question: string;
+  createdAt: number;
+};
+
+export type PlayerReveal = {
+  target: string;
+  ally: boolean;
+};
+
 export type PlayerRecord = {
   name: string;
   photo: string;
   connected: boolean;
   joinedAt: number;
-  interviews?: Record<string, true>;
+  asked?: Record<string, AskOutcome>;
+  reveal?: PlayerReveal;
   stations?: Record<string, true>;
   huntGuesses?: Record<string, true>;
   votes?: PlayerVotes;
@@ -65,7 +82,12 @@ export type Room = {
   round: number;
   prompt: string;
   createdAt: number;
-  contacts?: Record<string, Record<string, string>>;
+  teams?: Record<string, Record<string, true>>;
+  starts?: Record<string, string>;
+  finds?: Record<string, Record<string, true>>;
+  teamDone?: Record<string, number>;
+  handshakes?: Record<string, Handshake>;
+  active?: Record<string, string>;
   reveal?: RoomReveal;
   results?: RoomResults;
   players?: Record<string, PlayerRecord>;
@@ -76,7 +98,7 @@ export type ConnectedPlayer = {
   name: string;
   photo: string;
   joinedAt: number;
-  interviews: Record<string, true>;
+  asked: Record<string, AskOutcome>;
   stations: Record<string, true>;
   huntGuesses: Record<string, true>;
   votes: PlayerVotes;

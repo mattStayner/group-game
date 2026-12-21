@@ -17,7 +17,19 @@ import {
   STATION_IDS,
   THANK_YOU_MESSAGE,
 } from "./content";
-import { assignContacts, assignRoles, buildResults, huntPickCount } from "./game";
+import {
+  assignRoles,
+  assignTeams,
+  buildResults,
+  handshakeTarget,
+  huntPickCount,
+  pairFound,
+  pairKey,
+  pickHandshakeQuestion,
+  sameTeam,
+  teamComplete,
+  teamIdFor,
+} from "./game";
 import { placeholderSelfie } from "./photo";
 import { auth, configError, db } from "./firebase";
 import type {
@@ -27,6 +39,7 @@ import type {
   PlayerVotes,
   Room,
   RoomPhase,
+  RoomResults,
   StationSecrets,
   VoteCategory,
 } from "../types";
@@ -224,6 +237,37 @@ export function createFreshRoom(): Promise<string> {
   return hostRoomPromise;
 }
 
+function listFromFirebase<T>(value: unknown): T[] {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.filter((item): item is T => Boolean(item));
+  if (typeof value !== "object") return [];
+  const record = value as Record<string, T>;
+  return Object.keys(record)
+    .filter((key) => /^\d+$/.test(key))
+    .sort((left, right) => Number(left) - Number(right))
+    .map((key) => record[key])
+    .filter((item): item is T => Boolean(item));
+}
+
+function normalizeResults(results: Room["results"]): RoomResults | undefined {
+  if (!results) return undefined;
+  const raw = results as unknown as Record<string, unknown>;
+  return {
+    mixer: listFromFirebase(raw.mixer),
+    stations: listFromFirebase(raw.stations),
+    overall: listFromFirebase(raw.overall),
+    dressed: listFromFirebase(raw.dressed),
+    actor: listFromFirebase(raw.actor),
+    sidekick: listFromFirebase(raw.sidekick),
+    cover: listFromFirebase(raw.cover),
+  };
+}
+
+function normalizeRoom(room: Room): Room {
+  if (!room.results) return room;
+  return { ...room, results: normalizeResults(room.results) };
+}
+
 export function subscribeRoom(
   code: string,
   onRoom: (room: Room | null) => void,
@@ -232,7 +276,7 @@ export function subscribeRoom(
   return onValue(
     ref(database(), `rooms/${code}`),
     (snap) => {
-      onRoom(snap.exists() ? (snap.val() as Room) : null);
+      onRoom(snap.exists() ? normalizeRoom(snap.val() as Room) : null);
     },
     (error) => onError(error.message),
   );
@@ -276,7 +320,7 @@ function mapPlayers(room: Room | null, connectedOnly: boolean): ConnectedPlayer[
       name: player.name,
       photo: player.photo,
       joinedAt: player.joinedAt,
-      interviews: player.interviews ?? {},
+      asked: player.asked ?? {},
       stations: player.stations ?? {},
       huntGuesses: player.huntGuesses ?? {},
       votes: player.votes ?? {},
@@ -390,13 +434,18 @@ export async function startRound(code: string) {
   if (!room) throw new Error("That room is gone.");
   const players = registeredPlayers(room);
   if (players.length < 2) throw new Error("Need at least 2 registered actors to start.");
-  const contacts = assignContacts(players);
+  const assigned = assignTeams(players);
   await update(ref(database(), `rooms/${code}`), {
     status: "live",
     phase: "round1",
     round: 1,
     prompt: PHASE_PROMPTS.round1,
-    contacts,
+    teams: assigned.teams,
+    starts: assigned.starts,
+    finds: null,
+    teamDone: null,
+    handshakes: null,
+    active: null,
   });
 }
 
@@ -447,7 +496,7 @@ export async function nextPhase(code: string, room: Room) {
   if (phase === "parade") return setPhase(code, "vote", 3);
   if (phase === "vote") {
     const doubles = room.reveal?.doubles ?? (await loadDoubles(code, players));
-    const results = buildResults(players, doubles);
+    const results = buildResults(players, doubles, room);
     return update(ref(database(), `rooms/${code}`), {
       status: "live",
       phase: "awards",
@@ -468,17 +517,113 @@ export function endRoom(code: string) {
   });
 }
 
-export async function submitInterview(code: string, targetUid: string, typed: string) {
-  const playCode = typed.toUpperCase().replace(/[^A-Z]/g, "");
-  if (!isPlayCode(playCode)) throw new Error("Enter the 4-letter code.");
+async function readRoom(code: string): Promise<Room> {
+  const snap = await get(ref(database(), `rooms/${code}`));
+  const room = snap.val() as Room | null;
+  if (!room) throw new Error("That room is gone.");
+  return room;
+}
+
+async function clearActive(code: string, left: string, right: string) {
+  await update(ref(database()), {
+    [`rooms/${code}/active/${left}`]: null,
+    [`rooms/${code}/active/${right}`]: null,
+  });
+}
+
+export async function askAgent(code: string, targetUid: string) {
   const user = await ensureUser();
-  if (user.uid === targetUid) throw new Error("Find another agent.");
-  try {
-    await set(ref(database(), `proofs/${code}/${user.uid}/interviews/${targetUid}`), playCode);
-  } catch {
-    throw new Error("That code does not match. Check their phone.");
+  if (user.uid === targetUid) throw new Error("Pick another agent.");
+  const room = await readRoom(code);
+  if (room.phase !== "round1") throw new Error("Round 1 is over.");
+  if (!room.players?.[user.uid] || !room.players?.[targetUid]) throw new Error("That agent is gone.");
+  if (room.players[user.uid]?.asked?.[targetUid]) throw new Error("You already asked them.");
+  if (pairFound(room, user.uid, targetUid)) throw new Error("Your team already found them.");
+  if (handshakeTarget(room, user.uid) || room.active?.[user.uid]) {
+    throw new Error("Finish your current question first.");
   }
-  await set(ref(database(), `rooms/${code}/players/${user.uid}/interviews/${targetUid}`), true);
+  if (handshakeTarget(room, targetUid) || room.active?.[targetUid] || room.handshakes?.[targetUid]) {
+    throw new Error("That agent is busy.");
+  }
+
+  const mine = await runTransaction(ref(database(), `rooms/${code}/active/${user.uid}`), (current: string | null) => {
+    if (current) return;
+    return targetUid;
+  });
+  if (!mine.committed) throw new Error("Finish your current question first.");
+
+  const theirs = await runTransaction(ref(database(), `rooms/${code}/active/${targetUid}`), (current: string | null) => {
+    if (current) return;
+    return user.uid;
+  });
+  if (!theirs.committed) {
+    await set(ref(database(), `rooms/${code}/active/${user.uid}`), null);
+    throw new Error("That agent is busy.");
+  }
+
+  try {
+    await set(ref(database(), `rooms/${code}/handshakes/${targetUid}`), {
+      from: user.uid,
+      status: "pending",
+      question: pickHandshakeQuestion(),
+      createdAt: Date.now(),
+    });
+  } catch (error) {
+    await clearActive(code, user.uid, targetUid);
+    throw error;
+  }
+}
+
+export async function respondToAsk(code: string, accept: boolean) {
+  const user = await ensureUser();
+  const room = await readRoom(code);
+  const handshake = room.handshakes?.[user.uid];
+  if (!handshake || handshake.status !== "pending") throw new Error("No question is waiting.");
+  if (!accept) {
+    await update(ref(database()), {
+      [`rooms/${code}/handshakes/${user.uid}`]: null,
+      [`rooms/${code}/active/${user.uid}`]: null,
+      [`rooms/${code}/active/${handshake.from}`]: null,
+    });
+    return;
+  }
+  await set(ref(database(), `rooms/${code}/handshakes/${user.uid}/status`), "accepted");
+}
+
+export async function completeAsk(code: string) {
+  const user = await ensureUser();
+  const room = await readRoom(code);
+  const targetUid = Object.entries(room.handshakes ?? {}).find(([, handshake]) => handshake.from === user.uid)?.[0];
+  const handshake = targetUid ? room.handshakes?.[targetUid] : undefined;
+  if (!targetUid || !handshake || handshake.status !== "accepted") {
+    throw new Error("Wait until they accept, then mark it answered.");
+  }
+  const ally = sameTeam(room, user.uid, targetUid);
+  const teamId = teamIdFor(room.teams, user.uid);
+  const updates: Record<string, unknown> = {
+    [`rooms/${code}/handshakes/${targetUid}`]: null,
+    [`rooms/${code}/active/${user.uid}`]: null,
+    [`rooms/${code}/active/${targetUid}`]: null,
+    [`rooms/${code}/players/${user.uid}/asked/${targetUid}`]: ally ? "ally" : "other",
+    [`rooms/${code}/players/${user.uid}/reveal`]: { target: targetUid, ally },
+  };
+  if (ally && teamId) {
+    updates[`rooms/${code}/finds/${teamId}/${pairKey(user.uid, targetUid)}`] = true;
+  }
+  await update(ref(database()), updates);
+  if (!ally || !teamId) return;
+  const latest = await readRoom(code);
+  if (!teamComplete(latest, teamId) || latest.teamDone?.[teamId]) return;
+  try {
+    await set(ref(database(), `rooms/${code}/teamDone/${teamId}`), Date.now());
+  } catch {
+    // Another teammate already recorded the finish.
+  }
+}
+
+export async function dismissReveal(code: string) {
+  const user = await ensureUser();
+  await set(ref(database(), `rooms/${code}/players/${user.uid}/reveal`), null);
 }
 
 export async function submitStation(code: string, stationId: string, typed: string) {

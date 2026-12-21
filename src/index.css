@@ -173,6 +173,7 @@ a { color: var(--accent-2); }
   margin: 0 0 8px;
   font-size: clamp(2.1rem, 8vw, 3.4rem);
   line-height: 0.95;
+  overflow-wrap: anywhere;
 }
 
 label { color: var(--muted); font-size: 0.92rem; }
@@ -345,6 +346,37 @@ input {
   margin-top: 0;
 }
 
+.dialog-actions {
+  display: grid;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.dialog-actions button {
+  width: 100%;
+}
+
+.group-start {
+  display: grid;
+  gap: 8px;
+}
+
+.group-board {
+  display: grid;
+  gap: 16px;
+  margin-top: 18px;
+}
+
+.group-card {
+  padding: 16px;
+  border-radius: 22px;
+  background: rgba(255, 244, 228, 0.06);
+}
+
+.group-card h2 {
+  margin: 0 0 6px;
+}
+
 .dossier-grid,
 .pick-grid {
   display: grid;
@@ -357,6 +389,7 @@ input {
   display: grid;
   justify-items: center;
   gap: 8px;
+  min-width: 0;
   text-align: center;
 }
 
@@ -365,6 +398,21 @@ input {
 .winner-name {
   margin: 0;
   font-weight: 700;
+}
+
+.dossier p,
+.pick span {
+  width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.winner-name {
+  overflow-wrap: anywhere;
 }
 
 .pick {
@@ -402,7 +450,8 @@ input {
 
 .clue-card,
 .thank-you,
-.dance-call {
+.dance-call,
+.done-card {
   margin: 0;
   padding: 16px;
   border-radius: 18px;
@@ -410,14 +459,56 @@ input {
   font-size: 1.25rem;
 }
 
+.done-card {
+  background: rgba(214, 255, 74, 0.14);
+  color: var(--good);
+  font-weight: 700;
+}
+
 .thank-you { font-size: clamp(1.4rem, 3vw, 2.2rem); }
 
-.awards-grid {
+.awards-grid,
+.podium-reveal {
   display: grid;
   gap: 18px;
 }
 
-.award-block h2 { margin: 0 0 10px; }
+.award-block h2,
+.award-title { margin: 0 0 10px; }
+
+.award-emoji {
+  margin: 0;
+  font-size: clamp(2.4rem, 8vw, 4rem);
+  line-height: 1;
+}
+
+.podium-place {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 22px;
+  background: rgba(255, 244, 228, 0.06);
+}
+
+.podium-place.first {
+  background: rgba(255, 209, 102, 0.16);
+  box-shadow: inset 0 0 0 2px rgba(255, 209, 102, 0.45);
+}
+
+.place-label {
+  margin: 0;
+  font-size: clamp(1.3rem, 3vw, 2rem);
+  font-weight: 800;
+}
+
+.podium-place.first .winner-list img {
+  width: 120px;
+  height: 120px;
+}
+
+.podium-place.first .winner-list li {
+  grid-template-columns: 120px 1fr;
+}
 
 .winner-list { display: grid; gap: 10px; }
 
@@ -431,6 +522,21 @@ input {
 .vote-block { display: grid; gap: 8px; }
 
 .vote-block h2 { margin: 8px 0 0; font-size: 1.15rem; }
+
+.vote-progress {
+  display: flex;
+  gap: 10px;
+  font-size: 1.35rem;
+}
+
+.vote-progress span { opacity: 0.35; }
+
+.vote-progress span.done { opacity: 0.8; }
+
+.vote-progress span.current {
+  opacity: 1;
+  transform: scale(1.2);
+}
 
 .station-codes ul {
   display: grid;
@@ -448,7 +554,12 @@ input {
 }
 
 @media (min-width: 900px) {
-  .awards-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .podium-place.first .winner-list img {
+    width: 148px;
+    height: 148px;
+  }
+
+  .podium-place.first .winner-list li {
+    grid-template-columns: 148px 1fr;
   }
 }

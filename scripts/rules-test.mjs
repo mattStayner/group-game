@@ -100,7 +100,7 @@ try {
       status: "live",
       phase: "round1",
       round: 1,
-      prompt: "Find your contacts and trade 4-letter codes",
+      prompt: "Ask other spies questions and find everyone on your team",
     })),
   );
 
@@ -150,17 +150,45 @@ try {
     assertFails(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_TWO}/code`), "QQQQ")),
   );
 
-  await step("wrong interview code is rejected", () =>
-    assertFails(set(ref(playerDb, `proofs/ABCD/${PLAYER_ONE}/interviews/${PLAYER_TWO}`), "AAAA")),
+  await step("host assigns teams", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
+      teams: { t1: { [PLAYER_ONE]: true, [PLAYER_TWO]: true } },
+      starts: { t1: "s1" },
+    })),
   );
-  await step("matching interview code is accepted", () =>
-    assertSucceeds(set(ref(playerDb, `proofs/ABCD/${PLAYER_ONE}/interviews/${PLAYER_TWO}`), "WXYZ")),
+  await step("player can lock a handshake", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/active/${PLAYER_ONE}`), PLAYER_TWO)),
   );
-  await step("player can mark a proven interview", () =>
-    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/interviews/${PLAYER_TWO}`), true)),
+  await step("player can lock the askee", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/active/${PLAYER_TWO}`), PLAYER_ONE)),
   );
-  await step("player cannot mark an unproven interview", () =>
-    assertFails(set(ref(otherDb, `rooms/ABCD/players/${PLAYER_TWO}/interviews/${PLAYER_ONE}`), true)),
+  await step("player can open a handshake", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/handshakes/${PLAYER_TWO}`), {
+      from: PLAYER_ONE,
+      status: "pending",
+      question: "What snack would you pack for a stakeout?",
+      createdAt: Date.now(),
+    })),
+  );
+  await step("askee can accept a handshake", () =>
+    assertSucceeds(set(ref(otherDb, `rooms/ABCD/handshakes/${PLAYER_TWO}/status`), "accepted")),
+  );
+  await step("asker can record a teammate find", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/finds/t1/${PLAYER_ONE}~${PLAYER_TWO}`), true)),
+  );
+  await step("asker can mark the team done", () =>
+    assertSucceeds(set(ref(playerDb, "rooms/ABCD/teamDone/t1"), Date.now())),
+  );
+  await step("asker can record the ask", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/asked/${PLAYER_TWO}`), "ally")),
+  );
+  await step("outsider cannot open a handshake as someone else", () =>
+    assertFails(set(ref(otherDb, `rooms/ABCD/handshakes/${PLAYER_ONE}`), {
+      from: PLAYER_ONE,
+      status: "pending",
+      question: "What snack would you pack for a stakeout?",
+      createdAt: Date.now(),
+    })),
   );
 
   await step("host sees both players", async () => {
@@ -176,7 +204,7 @@ try {
       status: "live",
       phase: "round2",
       round: 2,
-      prompt: "Finish the stations and type each 4-letter code",
+      prompt: "Start at your group's station, then finish every station",
     })),
   );
   await step("wrong station code is rejected", () =>
