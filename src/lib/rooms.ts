@@ -14,33 +14,39 @@ import {
   NAME_MAX,
   PHASE_PROMPTS,
   PHOTO_MAX_CHARS,
-  STATION_IDS,
+  PLAYER_MAX,
+  ROUND2_GAMES,
   THANK_YOU_MESSAGE,
+  huntPrompt,
 } from "./content";
 import {
   assignRoles,
   assignTeams,
   buildResults,
+  canonicalBookName,
+  contacted,
+  currentRound2Game,
+  doubleCountFor,
   handshakeTarget,
   huntPickCount,
-  pairFound,
   pairKey,
+  photoIntelCount,
   pickHandshakeQuestion,
-  sameTeam,
-  teamComplete,
-  teamIdFor,
+  pickLoyalNames,
+  round2GameReady,
 } from "./game";
 import { placeholderSelfie } from "./photo";
 import { auth, configError, db } from "./firebase";
 import type {
+  AgentRole,
   AgentSecret,
   ConnectedPlayer,
+  IntelReveal,
   PlayerRecord,
   PlayerVotes,
   Room,
   RoomPhase,
   RoomResults,
-  StationSecrets,
   VoteCategory,
 } from "../types";
 
@@ -136,7 +142,9 @@ export function cleanName(name: string): string {
   if (!trimmed || trimmed.length > NAME_MAX) {
     throw new Error(`Use a cover name between 1 and ${NAME_MAX} characters.`);
   }
-  return trimmed;
+  const bookName = canonicalBookName(trimmed);
+  if (!bookName) throw new Error("Pick a name from the spy book.");
+  return bookName;
 }
 
 export function cleanPhoto(photo: string): string {
@@ -151,22 +159,6 @@ function randomCode(): string {
   crypto.getRandomValues(bytes);
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   return Array.from(bytes, (byte) => letters[byte % 26]).join("");
-}
-
-function newStationSecrets(): StationSecrets {
-  const stations: StationSecrets = {};
-  const used = new Set<string>();
-  for (const stationId of STATION_IDS) {
-    let code = randomLetters(4);
-    while (used.has(code) || isBlockedCode(code)) code = randomLetters(4);
-    used.add(code);
-    stations[stationId] = code;
-  }
-  return stations;
-}
-
-async function writeStationSecrets(code: string): Promise<void> {
-  await set(ref(database(), `secrets/${code}/stations`), newStationSecrets());
 }
 
 export async function createRoom(hostUid: string): Promise<string> {
@@ -186,17 +178,9 @@ export async function createRoom(hostUid: string): Promise<string> {
         createdAt: Date.now(),
       };
     });
-    if (result.committed) {
-      await writeStationSecrets(code);
-      return code;
-    }
+    if (result.committed) return code;
   }
   throw new Error("Could not create a room. Try again.");
-}
-
-async function ensureStationSecrets(code: string): Promise<void> {
-  const snap = await get(ref(database(), `secrets/${code}/stations`));
-  if (!snap.exists()) await writeStationSecrets(code);
 }
 
 async function resumeOrCreate(forceNew: boolean): Promise<string> {
@@ -207,7 +191,6 @@ async function resumeOrCreate(forceNew: boolean): Promise<string> {
       const snap = await get(ref(database(), `rooms/${existing}`));
       const room = snap.val() as Room | null;
       if (room?.hostUid === user.uid && !isExpired(room.createdAt)) {
-        await ensureStationSecrets(existing);
         return existing;
       }
     }
@@ -253,9 +236,7 @@ function normalizeResults(results: Room["results"]): RoomResults | undefined {
   if (!results) return undefined;
   const raw = results as unknown as Record<string, unknown>;
   return {
-    mixer: listFromFirebase(raw.mixer),
-    stations: listFromFirebase(raw.stations),
-    overall: listFromFirebase(raw.overall),
+    hunters: listFromFirebase(raw.hunters),
     dressed: listFromFirebase(raw.dressed),
     actor: listFromFirebase(raw.actor),
     sidekick: listFromFirebase(raw.sidekick),
@@ -295,18 +276,6 @@ export function subscribeAgentSecret(
   );
 }
 
-export function subscribeStationSecrets(
-  code: string,
-  onStations: (stations: StationSecrets | null) => void,
-  onError: (message: string) => void,
-): Unsubscribe {
-  return onValue(
-    ref(database(), `secrets/${code}/stations`),
-    (snap) => onStations(snap.exists() ? (snap.val() as StationSecrets) : null),
-    (error) => onError(error.message),
-  );
-}
-
 function mapPlayers(room: Room | null, connectedOnly: boolean): ConnectedPlayer[] {
   if (!room?.players) return [];
   return Object.entries(room.players)
@@ -321,7 +290,7 @@ function mapPlayers(room: Room | null, connectedOnly: boolean): ConnectedPlayer[
       photo: player.photo,
       joinedAt: player.joinedAt,
       asked: player.asked ?? {},
-      stations: player.stations ?? {},
+      danceMarks: player.danceMarks ?? {},
       huntGuesses: player.huntGuesses ?? {},
       votes: player.votes ?? {},
     }))
@@ -350,7 +319,11 @@ async function ensureAgentCode(code: string, uid: string): Promise<string> {
   const current = existing.val() as AgentSecret | null;
   if (current?.code && isPlayCode(current.code)) return current.code;
   const nextCode = randomLetters(4);
-  await set(secretRef, { code: nextCode });
+  if (current) {
+    await update(secretRef, { code: nextCode });
+  } else {
+    await set(secretRef, { code: nextCode });
+  }
   return nextCode;
 }
 
@@ -364,6 +337,8 @@ export async function joinRoom(code: string, name: string, photo?: string | null
   const room = roomSnap.val() as Room;
   if (isExpired(room.createdAt)) throw new Error("That room has expired.");
   if (room.phase !== "lobby") throw new Error("Registration is closed.");
+  const registered = registeredPlayers(room).filter((player) => player.uid !== user.uid);
+  if (registered.length >= PLAYER_MAX) throw new Error("This room is full.");
   if (takenNames(room, user.uid).has(displayName.toLowerCase())) {
     throw new Error("That cover name is taken. Pick another.");
   }
@@ -428,58 +403,187 @@ async function setPhase(code: string, phase: RoomPhase, round: number, status: R
   });
 }
 
+async function readSecret(code: string, uid: string): Promise<AgentSecret | null> {
+  const snap = await get(ref(database(), `secrets/${code}/agents/${uid}`));
+  return snap.exists() ? (snap.val() as AgentSecret) : null;
+}
+
+async function readRole(code: string, uid: string): Promise<AgentRole> {
+  const snap = await get(ref(database(), `secrets/${code}/agents/${uid}/role`));
+  const role = snap.val();
+  if (role !== "spy" && role !== "double") throw new Error("That agent's file is sealed.");
+  return role;
+}
+
+async function loadRoles(code: string, players: ConnectedPlayer[]): Promise<Record<string, AgentRole>> {
+  const roles: Record<string, AgentRole> = {};
+  await Promise.all(
+    players.map(async (player) => {
+      roles[player.uid] = await readRole(code, player.uid);
+    }),
+  );
+  return roles;
+}
+
 export async function startRound(code: string) {
   const roomSnap = await get(ref(database(), `rooms/${code}`));
   const room = roomSnap.val() as Room | null;
   if (!room) throw new Error("That room is gone.");
   const players = registeredPlayers(room);
   if (players.length < 2) throw new Error("Need at least 2 registered actors to start.");
-  const assigned = assignTeams(players);
-  await update(ref(database(), `rooms/${code}`), {
-    status: "live",
-    phase: "round1",
-    round: 1,
-    prompt: PHASE_PROMPTS.round1,
-    teams: assigned.teams,
-    starts: assigned.starts,
-    finds: null,
-    teamDone: null,
-    handshakes: null,
-    active: null,
-  });
+  const doubleCount = doubleCountFor(players.length);
+  const assigned = assignRoles(players, doubleCount);
+  const updates: Record<string, unknown> = {
+    [`rooms/${code}/status`]: "live",
+    [`rooms/${code}/phase`]: "round1",
+    [`rooms/${code}/round`]: 1,
+    [`rooms/${code}/prompt`]: huntPrompt(doubleCount),
+    [`rooms/${code}/doubleCount`]: doubleCount,
+    [`rooms/${code}/teams`]: assignTeams(players),
+    [`rooms/${code}/contacts`]: null,
+    [`rooms/${code}/handshakes`]: null,
+    [`rooms/${code}/active`]: null,
+    [`rooms/${code}/gameIndex`]: 0,
+    [`rooms/${code}/round2`]: null,
+    [`rooms/${code}/photoPlaces`]: null,
+    [`rooms/${code}/huntOpen`]: null,
+  };
+  for (const player of players) {
+    updates[`secrets/${code}/agents/${player.uid}/role`] = assigned.roles[player.uid];
+    updates[`secrets/${code}/agents/${player.uid}/checks`] = null;
+    updates[`secrets/${code}/agents/${player.uid}/loyals`] = null;
+    updates[`secrets/${code}/agents/${player.uid}/pendingIntel`] = null;
+  }
+  await update(ref(database()), updates);
 }
 
 export async function loadDoubles(code: string, players: ConnectedPlayer[]): Promise<Record<string, true>> {
   const doubles: Record<string, true> = {};
-  await Promise.all(
-    players.map(async (player) => {
-      const snap = await get(ref(database(), `secrets/${code}/agents/${player.uid}/role`));
-      if (snap.val() === "double") doubles[player.uid] = true;
-    }),
-  );
+  const roles = await loadRoles(code, players);
+  for (const player of players) {
+    if (roles[player.uid] === "double") doubles[player.uid] = true;
+  }
   return doubles;
+}
+
+async function grantLoyalIntel(code: string, recipientUids: string[], count: number) {
+  const room = await readRoom(code);
+  const players = registeredPlayers(room);
+  const roles = await loadRoles(code, players);
+  const updates: Record<string, unknown> = {};
+  for (const uid of recipientUids) {
+    const secret = await readSecret(code, uid);
+    const names = pickLoyalNames(uid, count, players, roles, secret);
+    if (names.length === 0) continue;
+    const granted: Record<string, true> = {};
+    for (const nameUid of names) {
+      updates[`secrets/${code}/agents/${uid}/loyals/${nameUid}`] = true;
+      granted[nameUid] = true;
+    }
+    const pending: IntelReveal = { kind: "loyal", names: granted };
+    updates[`secrets/${code}/agents/${uid}/pendingIntel`] = pending;
+  }
+  if (Object.keys(updates).length > 0) await update(ref(database()), updates);
+}
+
+export async function markRound2GroupWinner(code: string, teamId: string) {
+  const room = await readRoom(code);
+  if (room.phase !== "round2") throw new Error("Round 2 is over.");
+  const game = currentRound2Game(room);
+  if (!game || game.winnerType !== "group") throw new Error("This game needs a winner from each group.");
+  if (!room.teams?.[teamId]) throw new Error("Unknown group.");
+  if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
+  await update(ref(database(), `rooms/${code}/round2/${game.id}`), { winnerTeam: teamId });
+}
+
+export async function markRound2IndividualWinner(code: string, teamId: string, winnerUid: string) {
+  const room = await readRoom(code);
+  if (room.phase !== "round2") throw new Error("Round 2 is over.");
+  const game = currentRound2Game(room);
+  if (!game || game.winnerType !== "individual") throw new Error("This game needs one winning group.");
+  if (!room.teams?.[teamId]?.[winnerUid]) throw new Error("That player is not in the group.");
+  if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
+  await set(ref(database(), `rooms/${code}/round2/${game.id}/winners/${teamId}`), winnerUid);
+}
+
+export async function grantRound2Intel(code: string) {
+  const room = await readRoom(code);
+  if (room.phase !== "round2") throw new Error("Round 2 is over.");
+  const game = currentRound2Game(room);
+  if (!game) return;
+  const result = room.round2?.[game.id];
+  if (result?.granted) return;
+  if (game.winnerType === "group") {
+    if (!result?.winnerTeam) throw new Error("Mark the winning group first.");
+    await grantLoyalIntel(code, Object.keys(room.teams?.[result.winnerTeam] ?? {}), 1);
+  } else {
+    const teamIds = Object.keys(room.teams ?? {});
+    const winners = teamIds.map((teamId) => result?.winners?.[teamId]).filter((uid): uid is string => Boolean(uid));
+    if (winners.length !== teamIds.length) throw new Error("Mark a winner from every group first.");
+    await grantLoyalIntel(code, winners, 1);
+  }
+  await set(ref(database(), `rooms/${code}/round2/${game.id}/granted`), true);
+}
+
+export async function markPhotoPlace(code: string, teamId: string, place: 1 | 2 | 3) {
+  const room = await readRoom(code);
+  if (room.phase !== "round3") throw new Error("Photo order is not open.");
+  if (room.huntOpen) throw new Error("Photo intel is already out.");
+  if (!room.teams?.[teamId]) throw new Error("Unknown group.");
+  const taken = Object.entries(room.photoPlaces ?? {}).find(([id, value]) => value === place && id !== teamId);
+  if (taken) throw new Error("That place is already marked.");
+  await set(ref(database(), `rooms/${code}/photoPlaces/${teamId}`), place);
+}
+
+export async function grantPhotoIntel(code: string) {
+  const room = await readRoom(code);
+  if (room.phase !== "round3") throw new Error("Photo order is not open.");
+  if (room.huntOpen) return;
+  const places = room.photoPlaces ?? {};
+  const teamIds = Object.keys(room.teams ?? {});
+  const needed = Math.min(3, teamIds.length);
+  const marked = teamIds.filter((teamId) => places[teamId]);
+  if (marked.length < needed) throw new Error("Mark the finishing groups first.");
+  for (const teamId of marked) {
+    const count = photoIntelCount(places[teamId]);
+    if (count > 0) await grantLoyalIntel(code, Object.keys(room.teams?.[teamId] ?? {}), count);
+  }
+  await update(ref(database(), `rooms/${code}`), {
+    huntOpen: true,
+    prompt: room.doubleCount === 1 ? "Name the double agent" : `Name the ${room.doubleCount ?? ""} double agents`.trim(),
+  });
 }
 
 export async function nextPhase(code: string, room: Room) {
   const phase = room.phase;
   const players = registeredPlayers(room);
-  if (phase === "round1") return setPhase(code, "round2", 2);
-  if (phase === "round2") return setPhase(code, "dance", 2);
-  if (phase === "dance") {
-    if (players.length < 2) throw new Error("Need at least 2 registered actors for round 3.");
-    const assigned = assignRoles(players);
-    const updates: Record<string, unknown> = {};
-    for (const player of players) {
-      updates[`secrets/${code}/agents/${player.uid}/role`] = assigned.roles[player.uid];
-      updates[`secrets/${code}/agents/${player.uid}/clue`] = assigned.clues[player.uid];
-    }
-    updates[`rooms/${code}/status`] = "live";
-    updates[`rooms/${code}/phase`] = "round3";
-    updates[`rooms/${code}/round`] = 3;
-    updates[`rooms/${code}/prompt`] = PHASE_PROMPTS.round3;
-    return update(ref(database()), updates);
+  if (phase === "round1") {
+    const first = ROUND2_GAMES[0];
+    return update(ref(database(), `rooms/${code}`), {
+      status: "live",
+      phase: "round2",
+      round: 2,
+      gameIndex: 0,
+      prompt: first ? first.title : PHASE_PROMPTS.round2,
+    });
   }
+  if (phase === "round2") {
+    const game = currentRound2Game(room);
+    if (game && !round2GameReady(room, game)) {
+      throw new Error("Mark the winners and send intel before Next.");
+    }
+    const nextIndex = (room.gameIndex ?? 0) + 1;
+    if (game && nextIndex < ROUND2_GAMES.length) {
+      return update(ref(database(), `rooms/${code}`), {
+        gameIndex: nextIndex,
+        prompt: ROUND2_GAMES[nextIndex].title,
+      });
+    }
+    return setPhase(code, "dance", 2);
+  }
+  if (phase === "dance") return setPhase(code, "round3", 3);
   if (phase === "round3") {
+    if (!room.huntOpen) throw new Error("Send photo intel before the hunt.");
     const doubles = await loadDoubles(code, players);
     return update(ref(database(), `rooms/${code}`), {
       status: "live",
@@ -492,11 +596,10 @@ export async function nextPhase(code: string, room: Room) {
       },
     });
   }
-  if (phase === "reveal") return setPhase(code, "parade", 3);
-  if (phase === "parade") return setPhase(code, "vote", 3);
+  if (phase === "reveal") return setPhase(code, "vote", 3);
   if (phase === "vote") {
     const doubles = room.reveal?.doubles ?? (await loadDoubles(code, players));
-    const results = buildResults(players, doubles, room);
+    const results = buildResults(players, doubles);
     return update(ref(database(), `rooms/${code}`), {
       status: "live",
       phase: "awards",
@@ -537,8 +640,10 @@ export async function askAgent(code: string, targetUid: string) {
   const room = await readRoom(code);
   if (room.phase !== "round1") throw new Error("Round 1 is over.");
   if (!room.players?.[user.uid] || !room.players?.[targetUid]) throw new Error("That agent is gone.");
-  if (room.players[user.uid]?.asked?.[targetUid]) throw new Error("You already asked them.");
-  if (pairFound(room, user.uid, targetUid)) throw new Error("Your team already found them.");
+  if (room.players[user.uid]?.asked?.[targetUid] || room.players[targetUid]?.asked?.[user.uid]) {
+    throw new Error("You already asked them.");
+  }
+  if (contacted(room, user.uid, targetUid)) throw new Error("You already checked them.");
   if (handshakeTarget(room, user.uid) || room.active?.[user.uid]) {
     throw new Error("Finish your current question first.");
   }
@@ -590,6 +695,31 @@ export async function respondToAsk(code: string, accept: boolean) {
   await set(ref(database(), `rooms/${code}/handshakes/${user.uid}/status`), "accepted");
 }
 
+async function writeCheck(code: string, viewerUid: string, targetUid: string, reveal: boolean) {
+  await set(ref(database(), `proofs/${code}/seen/${viewerUid}/${targetUid}`), true);
+  const role = await readRole(code, targetUid);
+  const updates: Record<string, unknown> = {
+    [`secrets/${code}/agents/${viewerUid}/checks/${targetUid}`]: role,
+  };
+  if (reveal) {
+    updates[`secrets/${code}/agents/${viewerUid}/pendingIntel`] = {
+      kind: "check",
+      target: targetUid,
+      role,
+    } satisfies IntelReveal;
+  }
+  await update(ref(database()), updates);
+}
+
+export async function recordContactIntel(code: string, targetUid: string) {
+  const user = await ensureUser();
+  const room = await readRoom(code);
+  if (!contacted(room, user.uid, targetUid)) throw new Error("Finish the handshake first.");
+  const secret = await readSecret(code, user.uid);
+  if (secret?.checks?.[targetUid]) return;
+  await writeCheck(code, user.uid, targetUid, true);
+}
+
 export async function completeAsk(code: string) {
   const user = await ensureUser();
   const room = await readRoom(code);
@@ -598,57 +728,51 @@ export async function completeAsk(code: string) {
   if (!targetUid || !handshake || handshake.status !== "accepted") {
     throw new Error("Wait until they accept, then mark it answered.");
   }
-  const ally = sameTeam(room, user.uid, targetUid);
-  const teamId = teamIdFor(room.teams, user.uid);
-  const updates: Record<string, unknown> = {
+  await update(ref(database()), {
     [`rooms/${code}/handshakes/${targetUid}`]: null,
     [`rooms/${code}/active/${user.uid}`]: null,
     [`rooms/${code}/active/${targetUid}`]: null,
-    [`rooms/${code}/players/${user.uid}/asked/${targetUid}`]: ally ? "ally" : "other",
-    [`rooms/${code}/players/${user.uid}/reveal`]: { target: targetUid, ally },
-  };
-  if (ally && teamId) {
-    updates[`rooms/${code}/finds/${teamId}/${pairKey(user.uid, targetUid)}`] = true;
-  }
-  await update(ref(database()), updates);
-  if (!ally || !teamId) return;
-  const latest = await readRoom(code);
-  if (!teamComplete(latest, teamId) || latest.teamDone?.[teamId]) return;
-  try {
-    await set(ref(database(), `rooms/${code}/teamDone/${teamId}`), Date.now());
-  } catch {
-    // Another teammate already recorded the finish.
-  }
+    [`rooms/${code}/players/${user.uid}/asked/${targetUid}`]: true,
+    [`rooms/${code}/contacts/${pairKey(user.uid, targetUid)}`]: true,
+  });
+  await recordContactIntel(code, targetUid);
 }
 
-export async function dismissReveal(code: string) {
+export async function submitDanceMarks(code: string, targetUids: string[]) {
   const user = await ensureUser();
-  await set(ref(database(), `rooms/${code}/players/${user.uid}/reveal`), null);
+  const room = await readRoom(code);
+  if (room.phase !== "dance") throw new Error("The dance is over.");
+  const unique = [...new Set(targetUids)].filter((uid) => uid !== user.uid && room.players?.[uid]);
+  const marks: Record<string, true> = {};
+  for (const uid of unique) marks[uid] = true;
+  await set(ref(database(), `rooms/${code}/players/${user.uid}/danceMarks`), marks);
+  const revealed: Record<string, AgentRole> = {};
+  for (const targetUid of unique) {
+    await writeCheck(code, user.uid, targetUid, false);
+    revealed[targetUid] = await readRole(code, targetUid);
+  }
+  if (unique.length === 0) return;
+  await set(ref(database(), `secrets/${code}/agents/${user.uid}/pendingIntel`), {
+    kind: "check",
+    names: marks,
+  } satisfies IntelReveal);
 }
 
-export async function submitStation(code: string, stationId: string, typed: string) {
-  const playCode = typed.toUpperCase().replace(/[^A-Z]/g, "");
-  if (!isPlayCode(playCode)) throw new Error("Enter the 4-letter station code.");
-  if (!STATION_IDS.includes(stationId as (typeof STATION_IDS)[number])) {
-    throw new Error("Unknown station.");
-  }
+export async function dismissIntel(code: string) {
   const user = await ensureUser();
-  try {
-    await set(ref(database(), `proofs/${code}/${user.uid}/stations/${stationId}`), playCode);
-  } catch {
-    throw new Error("That station code is wrong.");
-  }
-  await set(ref(database(), `rooms/${code}/players/${user.uid}/stations/${stationId}`), true);
+  await set(ref(database(), `secrets/${code}/agents/${user.uid}/pendingIntel`), null);
 }
 
-export async function submitHuntGuesses(code: string, targetUids: string[], playerCount: number) {
+export async function submitHuntGuesses(code: string, targetUids: string[], playerCount: number, doubleCount?: number) {
   const unique = [...new Set(targetUids)];
-  const needed = huntPickCount(playerCount);
+  const needed = huntPickCount(doubleCount, playerCount);
   if (unique.length !== needed) {
     throw new Error(needed === 1 ? "Pick 1 double agent." : `Pick ${needed} double agents.`);
   }
   const user = await ensureUser();
   if (unique.includes(user.uid)) throw new Error("You cannot pick yourself.");
+  const room = await readRoom(code);
+  if (room.phase !== "round3" || !room.huntOpen) throw new Error("Wait until photo intel is out.");
   const guesses: Record<string, true> = {};
   for (const uid of unique) guesses[uid] = true;
   await set(ref(database(), `rooms/${code}/players/${user.uid}/huntGuesses`), guesses);

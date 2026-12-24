@@ -1,23 +1,25 @@
 import {
   AWARD_SHOWS,
-  DOUBLE_AGENT_COUNT,
-  DOUBLE_CLUES,
+  BOOK_NAMES,
+  GROUP_COUNT,
   ICEBREAKERS,
-  STATION_IDS,
-  TRUE_CLUES,
+  ROUND2_GAMES,
   VOTE_CATEGORIES,
 } from "./content";
 import type {
   AgentRole,
+  AgentSecret,
   AwardResult,
   ConnectedPlayer,
   Room,
   RoomResults,
+  Round2Game,
   ScoreRow,
   VoteCategory,
 } from "../types";
 
 const AWARD_BEATS = 4;
+const BOOK_NAME_SET = new Set(BOOK_NAMES.map((name) => name.toLowerCase()));
 
 function shuffle<T>(items: T[]): T[] {
   const next = [...items];
@@ -30,6 +32,22 @@ function shuffle<T>(items: T[]): T[] {
 
 export function pairKey(left: string, right: string): string {
   return left < right ? `${left}~${right}` : `${right}~${left}`;
+}
+
+export function isBookName(name: string): boolean {
+  return BOOK_NAME_SET.has(name.trim().toLowerCase());
+}
+
+export function canonicalBookName(name: string): string | null {
+  const needle = name.trim().toLowerCase();
+  return BOOK_NAMES.find((item) => item.toLowerCase() === needle) ?? null;
+}
+
+export function doubleCountFor(playerCount: number): number {
+  if (playerCount >= 30) return 4;
+  if (playerCount >= 16) return 3;
+  if (playerCount >= 8) return 2;
+  return Math.max(1, Math.min(2, playerCount - 1));
 }
 
 export function teamIdFor(teams: Room["teams"], uid: string): string | null {
@@ -45,36 +63,6 @@ export function teamMemberIds(teams: Room["teams"], teamId: string | null): stri
   return Object.keys(teams[teamId] ?? {});
 }
 
-export function neededPairCount(memberCount: number): number {
-  return memberCount < 2 ? 0 : (memberCount * (memberCount - 1)) / 2;
-}
-
-export function foundPairCount(room: Room, teamId: string | null): number {
-  if (!teamId) return 0;
-  return Object.keys(room.finds?.[teamId] ?? {}).length;
-}
-
-export function pairFound(room: Room, left: string, right: string): boolean {
-  const teamId = teamIdFor(room.teams, left);
-  if (!teamId || teamId !== teamIdFor(room.teams, right)) return false;
-  return Boolean(room.finds?.[teamId]?.[pairKey(left, right)]);
-}
-
-export function teamComplete(room: Room, teamId: string | null): boolean {
-  const members = teamMemberIds(room.teams, teamId);
-  return members.length >= 2 && foundPairCount(room, teamId) >= neededPairCount(members.length);
-}
-
-export function foundTeammates(room: Room, uid: string): string[] {
-  const teamId = teamIdFor(room.teams, uid);
-  return teamMemberIds(room.teams, teamId).filter((memberId) => memberId !== uid && pairFound(room, uid, memberId));
-}
-
-export function sameTeam(room: Room, left: string, right: string): boolean {
-  const teamId = teamIdFor(room.teams, left);
-  return Boolean(teamId && teamId === teamIdFor(room.teams, right));
-}
-
 export function handshakeTarget(room: Room, uid: string): string | null {
   const locked = room.active?.[uid];
   if (locked) return locked;
@@ -84,19 +72,19 @@ export function handshakeTarget(room: Room, uid: string): string | null {
   return outgoing?.[0] ?? null;
 }
 
+export function contacted(room: Room, left: string, right: string): boolean {
+  return Boolean(room.contacts?.[pairKey(left, right)]);
+}
+
 export function pickHandshakeQuestion(): string {
   return ICEBREAKERS[Math.floor(Math.random() * ICEBREAKERS.length)] ?? ICEBREAKERS[0];
 }
 
-export function assignTeams(players: ConnectedPlayer[]): {
-  teams: Record<string, Record<string, true>>;
-  starts: Record<string, string>;
-} {
+export function assignTeams(players: ConnectedPlayer[]): Record<string, Record<string, true>> {
   const teams: Record<string, Record<string, true>> = {};
-  const starts: Record<string, string> = {};
-  if (players.length < 2) return { teams, starts };
+  if (players.length < 2) return teams;
   const shuffled = shuffle(players);
-  const groupCount = Math.min(STATION_IDS.length, Math.max(1, Math.floor(shuffled.length / 2)));
+  const groupCount = Math.min(GROUP_COUNT, Math.max(1, Math.floor(shuffled.length / 2)));
   const base = Math.floor(shuffled.length / groupCount);
   const extra = shuffled.length % groupCount;
   let cursor = 0;
@@ -109,34 +97,76 @@ export function assignTeams(players: ConnectedPlayer[]): {
       cursor += 1;
     }
     teams[teamId] = members;
-    starts[teamId] = STATION_IDS[index % STATION_IDS.length];
   }
-  return { teams, starts };
+  return teams;
 }
 
-export function assignRoles(players: ConnectedPlayer[]): {
+export function assignRoles(players: ConnectedPlayer[], doubleCount: number): {
   roles: Record<string, AgentRole>;
-  clues: Record<string, string>;
   doubles: Record<string, true>;
 } {
   const shuffled = shuffle(players);
-  const doubleCount = Math.min(DOUBLE_AGENT_COUNT, Math.max(0, shuffled.length - 1));
+  const count = Math.min(doubleCount, Math.max(0, shuffled.length - 1));
   const roles: Record<string, AgentRole> = {};
-  const clues: Record<string, string> = {};
   const doubles: Record<string, true> = {};
   shuffled.forEach((player, index) => {
-    const isDouble = index < doubleCount;
+    const isDouble = index < count;
     roles[player.uid] = isDouble ? "double" : "spy";
-    clues[player.uid] = isDouble
-      ? DOUBLE_CLUES[index % DOUBLE_CLUES.length]
-      : TRUE_CLUES[index % TRUE_CLUES.length];
     if (isDouble) doubles[player.uid] = true;
   });
-  return { roles, clues, doubles };
+  return { roles, doubles };
 }
 
-function countTrue(record: Record<string, true> | undefined): number {
-  return record ? Object.keys(record).length : 0;
+export function currentRound2Game(room: Room): Round2Game | null {
+  if (ROUND2_GAMES.length === 0) return null;
+  const index = Math.max(0, Math.floor(room.gameIndex ?? 0));
+  return ROUND2_GAMES[index] ?? null;
+}
+
+export function round2WinnersMarked(room: Room, game: Round2Game | null): boolean {
+  if (!game) return true;
+  const result = room.round2?.[game.id];
+  if (game.winnerType === "group") return Boolean(result?.winnerTeam);
+  const teamIds = Object.keys(room.teams ?? {});
+  return teamIds.length > 0 && teamIds.every((teamId) => Boolean(result?.winners?.[teamId]));
+}
+
+export function round2GameReady(room: Room, game: Round2Game | null): boolean {
+  if (!game) return true;
+  return Boolean(room.round2?.[game.id]?.granted) && round2WinnersMarked(room, game);
+}
+
+export function knownLoyalIds(secret: AgentSecret | null | undefined): Set<string> {
+  const known = new Set<string>(Object.keys(secret?.loyals ?? {}));
+  for (const [uid, role] of Object.entries(secret?.checks ?? {})) {
+    if (role === "spy") known.add(uid);
+  }
+  return known;
+}
+
+export function knownDoubleIds(secret: AgentSecret | null | undefined): Set<string> {
+  const known = new Set<string>();
+  for (const [uid, role] of Object.entries(secret?.checks ?? {})) {
+    if (role === "double") known.add(uid);
+  }
+  return known;
+}
+
+export function pickLoyalNames(
+  recipientUid: string,
+  count: number,
+  players: ConnectedPlayer[],
+  roles: Record<string, AgentRole>,
+  secret: AgentSecret | null | undefined,
+): string[] {
+  const knownLoyal = knownLoyalIds(secret);
+  const knownDouble = knownDoubleIds(secret);
+  const candidates = shuffle(
+    players
+      .map((player) => player.uid)
+      .filter((uid) => uid !== recipientUid && roles[uid] === "spy" && !knownLoyal.has(uid) && !knownDouble.has(uid)),
+  );
+  return candidates.slice(0, Math.max(0, count));
 }
 
 function rankScores(rows: ScoreRow[]): ScoreRow[] {
@@ -205,53 +235,19 @@ export function huntScore(player: ConnectedPlayer, doubles: Record<string, true>
   return Object.keys(player.huntGuesses).filter((uid) => doubles[uid]).length;
 }
 
-function finishedTeams(room: Room): Array<[string, number]> {
-  return Object.entries(room.teamDone ?? {})
-    .filter(([teamId, finishedAt]) => typeof finishedAt === "number" && teamComplete(room, teamId))
-    .sort((left, right) => left[1] - right[1] || left[0].localeCompare(right[0]));
-}
-
-function mixerScore(room: Room, uid: string): number {
-  const teamId = teamIdFor(room.teams, uid);
-  if (!teamId) return 0;
-  const finished = finishedTeams(room);
-  const finishIndex = finished.findIndex(([id]) => id === teamId);
-  if (finishIndex >= 0) return 100 - finishIndex;
-  return foundPairCount(room, teamId);
-}
-
 export function scorePlayers(
   players: ConnectedPlayer[],
   doubles: Record<string, true>,
-  room: Room,
-): { mixer: ScoreRow[]; stations: ScoreRow[]; overall: ScoreRow[] } {
-  const mixer = players.map((player) => ({
-    uid: player.uid,
-    name: player.name,
-    photo: player.photo,
-    score: mixerScore(room, player.uid),
-  }));
-  const stations = players.map((player) => ({
-    uid: player.uid,
-    name: player.name,
-    photo: player.photo,
-    score: countTrue(player.stations),
-  }));
-  const overall = players.map((player) => {
-    const teamId = teamIdFor(room.teams, player.uid);
-    const mixerPoints = teamComplete(room, teamId) ? 40 : foundPairCount(room, teamId) * 5;
-    return {
+): { hunters: ScoreRow[] } {
+  const hunters = players
+    .filter((player) => !doubles[player.uid])
+    .map((player) => ({
       uid: player.uid,
       name: player.name,
       photo: player.photo,
-      score: mixerPoints + countTrue(player.stations) * 15 + huntScore(player, doubles) * 20,
-    };
-  });
-  return {
-    mixer: rankedPositive(mixer),
-    stations: rankedPositive(stations),
-    overall: rankedPositive(overall),
-  };
+      score: huntScore(player, doubles),
+    }));
+  return { hunters: rankedPositive(hunters) };
 }
 
 function tallyVotes(players: ConnectedPlayer[], category: VoteCategory): AwardResult[] {
@@ -261,7 +257,7 @@ function tallyVotes(players: ConnectedPlayer[], category: VoteCategory): AwardRe
     if (!pick || pick === player.uid) continue;
     counts.set(pick, (counts.get(pick) ?? 0) + 1);
   }
-  const rows = players
+  return players
     .map((player) => ({
       uid: player.uid,
       name: player.name,
@@ -270,19 +266,15 @@ function tallyVotes(players: ConnectedPlayer[], category: VoteCategory): AwardRe
     }))
     .filter((row) => row.votes > 0)
     .sort((a, b) => b.votes - a.votes || a.name.localeCompare(b.name));
-  return rows;
 }
 
 export function buildResults(
   players: ConnectedPlayer[],
   doubles: Record<string, true>,
-  room: Room,
 ): RoomResults {
-  const scores = scorePlayers(players, doubles, room);
+  const scores = scorePlayers(players, doubles);
   return {
-    mixer: scores.mixer,
-    stations: scores.stations,
-    overall: scores.overall,
+    hunters: scores.hunters,
     dressed: tallyVotes(players, "dressed"),
     actor: tallyVotes(players, "actor"),
     sidekick: tallyVotes(players, "sidekick"),
@@ -290,15 +282,18 @@ export function buildResults(
   };
 }
 
-export function huntPickCount(playerCount: number): number {
-  return Math.min(DOUBLE_AGENT_COUNT, Math.max(1, playerCount - 1));
-}
-
-export function stationLabel(stationId: string): string {
-  const index = STATION_IDS.indexOf(stationId as (typeof STATION_IDS)[number]);
-  return index >= 0 ? `Station ${index + 1}` : stationId;
+export function huntPickCount(doubleCount: number | undefined, playerCount: number): number {
+  const needed = doubleCount && doubleCount > 0 ? doubleCount : 1;
+  return Math.min(needed, Math.max(1, playerCount - 1));
 }
 
 export function voteLabel(category: VoteCategory): string {
   return VOTE_CATEGORIES.find((item) => item.id === category)?.label ?? category;
+}
+
+export function photoIntelCount(place: 1 | 2 | 3 | undefined): number {
+  if (place === 1) return 3;
+  if (place === 2) return 2;
+  if (place === 3) return 1;
+  return 0;
 }

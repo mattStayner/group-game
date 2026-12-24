@@ -1,14 +1,80 @@
+import type { Round2Game } from "../types";
+
 export const GAME_TITLE = "The Man Who Knew Too Little";
 export const BIRTHDAY_NAME = "Rusky Matt";
 export const THANK_YOU_MESSAGE =
   "Thank you for coming tonight and celebrating with me. I am grateful for every one of you. Love, Rusky Matt.";
 
-export const STATION_COUNT = 8;
-export const DOUBLE_AGENT_COUNT = 3;
+export const PLAYER_MAX = 44;
+export const GROUP_COUNT = 6;
 export const NAME_MAX = 24;
 export const PHOTO_MAX_CHARS = 50000;
 
-export const STATION_IDS = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"] as const;
+export const BOOK_NAMES = [
+  "Amber Shadow",
+  "Baba Yaga",
+  "Black Caviar",
+  "Cobalt Lynx",
+  "Crimson Sparrow",
+  "Dr. Volga",
+  "Echoes of Moscow",
+  "Emerald Raven",
+  "Frostbite",
+  "Ghost of Kiev",
+  "Golden Samovar",
+  "Ice Dagger",
+  "Iron Wolf",
+  "KGBee",
+  "Kremlin Kite",
+  "Matryoshka",
+  "Midnight Birch",
+  "Midnight Borscht",
+  "Midnight Troika",
+  "Neon Sputnik",
+  "Obsidian Fox",
+  "Permafrost",
+  "Phantom",
+  "Kalashnikov",
+  "Red October",
+  "Red Rook",
+  "Scarlet Ballet",
+  "Shadow Cossack",
+  "Siberian Tiger",
+  "Silent Bear",
+  "Silver Falcon",
+  "Snow Leopard",
+  "Spyglass",
+  "Tsar of Shadows",
+  "Tundra Ghost",
+  "Velvet Comrade",
+  "Velvet Kremlin",
+  "Velvet Viper",
+  "Winter Phantom",
+  "Copper Kettle",
+  "Night Orchid",
+  "Polar Star",
+  "Black Tulip",
+  "Iron Curtain",
+  "Quiet Comrade",
+  "Dead Drop",
+  "Night Train",
+  "Cold Front",
+] as const;
+
+export const ROUND2_GAMES: Round2Game[] = [
+  {
+    id: "g1",
+    title: "Placeholder group game",
+    rules: "Play the group challenge. Host marks the winning group. Replace this when the real games are ready.",
+    winnerType: "group",
+  },
+  {
+    id: "g2",
+    title: "Placeholder individual game",
+    rules: "Each group sends a player. Host marks one winner from each group. Replace this when the real games are ready.",
+    winnerType: "individual",
+  },
+];
 
 export const VOTE_CATEGORIES: {
   id: "dressed" | "actor" | "sidekick" | "cover";
@@ -23,54 +89,21 @@ export const VOTE_CATEGORIES: {
 ];
 
 export const AWARD_SHOWS: {
-  id: "mixer" | "stations" | "overall" | "dressed" | "actor" | "sidekick" | "cover";
+  id: "hunters" | "dressed" | "actor" | "sidekick" | "cover";
   title: string;
   emoji: string;
 }[] = [
-  { id: "mixer", title: "Top mixer", emoji: "🤝" },
-  { id: "stations", title: "Station champ", emoji: "🎯" },
-  { id: "overall", title: "Overall winner", emoji: "🏆" },
   { id: "dressed", title: "Best dressed spy", emoji: "👔" },
   { id: "actor", title: "Best actor", emoji: "🎭" },
   { id: "sidekick", title: "Best sidekick", emoji: "👯" },
   { id: "cover", title: "Most likely to blow their cover", emoji: "💥" },
+  { id: "hunters", title: "Top double-agent hunters", emoji: "🕵️" },
 ];
 
 export const PODIUM_PLACES: { place: 1 | 2 | 3; label: string; emoji: string }[] = [
   { place: 3, label: "Third place", emoji: "🥉" },
   { place: 2, label: "Second place", emoji: "🥈" },
   { place: 1, label: "First place", emoji: "🥇" },
-];
-
-export const COVER_NAMES = [
-  "Sasha",
-  "Boris",
-  "Natasha",
-  "Misha",
-  "Anya",
-  "Ivan",
-  "Katya",
-  "Dima",
-  "Olga",
-  "Pavel",
-  "Agent Wallace",
-  "Too Little",
-  "Red Square",
-  "Snow Drop",
-  "Matryoshka",
-  "Borscht",
-  "Dead Drop",
-  "Night Train",
-  "Samovar",
-  "Ballet Fox",
-  "Cold Front",
-  "Paper Plane",
-  "Quiet Comrade",
-  "Golden Onion",
-  "Moscow Mule",
-  "Tiny Briefcase",
-  "Lost Tourist",
-  "Double Borscht",
 ];
 
 export const ICEBREAKERS = [
@@ -92,29 +125,20 @@ export const ICEBREAKERS = [
   "What snack would you offer someone to get them to talk?",
 ];
 
-export const TRUE_CLUES = [
-  "Thank you for coming tonight",
-  "and celebrating with me.",
-  "I am grateful for every one of you.",
-  "Love, Rusky Matt.",
-];
-
-export const DOUBLE_CLUES = [
-  "Thank you for coming tonight and bringing pizza.",
-  "and celebrating with cake first.",
-  "I am grateful for every spy in Moscow.",
-  "Love, Agent Wallace.",
-];
-
 export const PHASE_PROMPTS: Record<string, string> = {
-  lobby: "Register with a cover name and selfie",
-  round1: "Ask other spies questions and find everyone on your team",
-  round2: "Start at your group's station, then finish every station",
-  dance: "Sasha break! All agents to the dance floor",
-  round3: "Share clues. Three double agents are hiding",
+  lobby: "Pick a book name and take a selfie",
+  round1: "Handshake, then mark your book",
+  round2: "Minute to Win It. Winners get a loyal name",
+  dance: "Sasha break! Dance, then mark who you danced with",
+  round3: "Put the photos in order, then name the double agents",
   reveal: THANK_YOU_MESSAGE,
-  parade: "Optional parade: dressed spy, actor, and sidekick",
   vote: "Vote on your phone. You cannot vote for yourself",
   awards: "Awards time",
   ended: "That's the game",
 };
+
+export function huntPrompt(doubleCount: number): string {
+  return doubleCount === 1
+    ? "There is 1 double agent. Handshake, then mark your book"
+    : `There are ${doubleCount} double agents. Handshake, then mark your book`;
+}

@@ -7,7 +7,6 @@ export type RoomPhase =
   | "dance"
   | "round3"
   | "reveal"
-  | "parade"
   | "vote"
   | "awards"
   | "ended";
@@ -18,8 +17,6 @@ export type AgentRole = "spy" | "double";
 
 export type PlayerVotes = Partial<Record<VoteCategory, string>>;
 
-export type AskOutcome = "ally" | "other";
-
 export type HandshakeStatus = "pending" | "accepted";
 
 export type Handshake = {
@@ -29,9 +26,11 @@ export type Handshake = {
   createdAt: number;
 };
 
-export type PlayerReveal = {
-  target: string;
-  ally: boolean;
+export type IntelReveal = {
+  kind: "check" | "loyal";
+  target?: string;
+  role?: AgentRole;
+  names?: Record<string, true>;
 };
 
 export type PlayerRecord = {
@@ -39,9 +38,8 @@ export type PlayerRecord = {
   photo: string;
   connected: boolean;
   joinedAt: number;
-  asked?: Record<string, AskOutcome>;
-  reveal?: PlayerReveal;
-  stations?: Record<string, true>;
+  asked?: Record<string, true>;
+  danceMarks?: Record<string, true>;
   huntGuesses?: Record<string, true>;
   votes?: PlayerVotes;
 };
@@ -61,9 +59,7 @@ export type AwardResult = {
 };
 
 export type RoomResults = {
-  mixer: ScoreRow[];
-  stations: ScoreRow[];
-  overall: ScoreRow[];
+  hunters: ScoreRow[];
   dressed: AwardResult[];
   actor: AwardResult[];
   sidekick: AwardResult[];
@@ -75,6 +71,21 @@ export type RoomReveal = {
   doubles: Record<string, true>;
 };
 
+export type Round2WinnerType = "group" | "individual";
+
+export type Round2Game = {
+  id: string;
+  title: string;
+  rules: string;
+  winnerType: Round2WinnerType;
+};
+
+export type Round2Result = {
+  winnerTeam?: string;
+  winners?: Record<string, string>;
+  granted?: true;
+};
+
 export type Room = {
   hostUid: string;
   status: RoomStatus;
@@ -82,12 +93,15 @@ export type Room = {
   round: number;
   prompt: string;
   createdAt: number;
+  doubleCount?: number;
   teams?: Record<string, Record<string, true>>;
-  starts?: Record<string, string>;
-  finds?: Record<string, Record<string, true>>;
-  teamDone?: Record<string, number>;
+  contacts?: Record<string, true>;
   handshakes?: Record<string, Handshake>;
   active?: Record<string, string>;
+  gameIndex?: number;
+  round2?: Record<string, Round2Result>;
+  photoPlaces?: Record<string, 1 | 2 | 3>;
+  huntOpen?: boolean;
   reveal?: RoomReveal;
   results?: RoomResults;
   players?: Record<string, PlayerRecord>;
@@ -98,8 +112,8 @@ export type ConnectedPlayer = {
   name: string;
   photo: string;
   joinedAt: number;
-  asked: Record<string, AskOutcome>;
-  stations: Record<string, true>;
+  asked: Record<string, true>;
+  danceMarks: Record<string, true>;
   huntGuesses: Record<string, true>;
   votes: PlayerVotes;
 };
@@ -107,7 +121,9 @@ export type ConnectedPlayer = {
 export type AgentSecret = {
   code: string;
   role?: AgentRole;
-  clue?: string;
+  checks?: Record<string, AgentRole>;
+  loyals?: Record<string, true>;
+  pendingIntel?: IntelReveal;
 };
 
 export type StationSecrets = Record<string, string>;

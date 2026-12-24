@@ -12,6 +12,8 @@
     "deploy:backend": "node scripts/deploy-backend.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/golos-text": "^5.3.1",
+    "@fontsource/oranienbaum": "^5.3.1",
     "firebase": "^11.10.0",
     "qrcode": "^1.5.4",
     "react": "^19.2.0",

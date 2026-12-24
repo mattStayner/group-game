@@ -1,34 +1,46 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import QRCode from "qrcode";
-import { AWARD_SHOWS, GAME_TITLE, PODIUM_PLACES, STATION_IDS, THANK_YOU_MESSAGE } from "../lib/content";
+import { DollNest, Matryoshka } from "../components/Matryoshka";
+import { PhaseCurtain } from "../components/PhaseCurtain";
+import { AWARD_SHOWS, GAME_TITLE, PODIUM_PLACES, ROUND2_GAMES, THANK_YOU_MESSAGE } from "../lib/content";
 import { emulatorMode } from "../lib/firebase";
-import { awardShowAt, nextAwardStep, podiumPlaces, rowValue, stationLabel } from "../lib/game";
+import {
+  awardShowAt,
+  currentRound2Game,
+  nextAwardStep,
+  podiumPlaces,
+  round2WinnersMarked,
+  rowValue,
+  teamMemberIds,
+} from "../lib/game";
 import {
   claimHostRoom,
   connectedPlayers,
   createFreshRoom,
   describeError,
   endRoom,
+  grantPhotoIntel,
+  grantRound2Intel,
+  markPhotoPlace,
+  markRound2GroupWinner,
+  markRound2IndividualWinner,
   nextPhase,
   registeredPlayers,
   startRound,
 } from "../lib/rooms";
-import { useRoom, useStationSecrets } from "../lib/useRoom";
+import { useRoom } from "../lib/useRoom";
 import type { ConnectedPlayer, Room, RoomResults } from "../types";
-
-
 
 const AWARD_STEP_KEY = "party.awardStep";
 
 function phaseLabel(room: Room | null): string {
   const phase = room?.phase ?? "lobby";
   if (phase === "lobby") return "Lobby";
-  if (phase === "round1") return "Round 1 · Mixer";
-  if (phase === "round2") return "Round 2 · Stations";
+  if (phase === "round1") return "Round 1 · Handshake";
+  if (phase === "round2") return "Round 2 · Minute to Win It";
   if (phase === "dance") return "Sasha break";
-  if (phase === "round3") return "Round 3 · Double agents";
+  if (phase === "round3") return "Round 3 · Photo order";
   if (phase === "reveal") return "Reveal";
-  if (phase === "parade") return "Parade";
   if (phase === "vote") return "Vote";
   if (phase === "awards") return "Awards";
   return "Ended";
@@ -39,12 +51,12 @@ function GroupBoard({ room, players }: { room: Room; players: ConnectedPlayer[] 
   return (
     <div className="group-board" data-testid="group-board">
       {teams.map(([teamId, members], index) => {
-        const startId = room.starts?.[teamId];
         const group = players.filter((player) => members[player.uid]);
+        const place = room.photoPlaces?.[teamId];
         return (
           <section key={teamId} className="group-card">
             <h2>Group {index + 1}</h2>
-            <p className="muted">{startId ? `Start at ${stationLabel(startId)}` : "Station TBD"}</p>
+            {place ? <p className="muted">{place === 1 ? "1st" : place === 2 ? "2nd" : "3rd"} place</p> : null}
             <DossierGrid players={group} />
           </section>
         );
@@ -61,6 +73,19 @@ function DossierGrid({ players }: { players: ConnectedPlayer[] }) {
         <li key={player.uid} className="dossier">
           <img src={player.photo} alt="" />
           <p title={player.name}>{player.name}</p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function DoubleAgentReveal({ players }: { players: ConnectedPlayer[] }) {
+  return (
+    <ul className="doll-reveal" data-testid="double-reveal">
+      {players.map((player, index) => (
+        <li key={player.uid} style={{ "--i": index } as CSSProperties}>
+          <Matryoshka tone={index % 2 === 0 ? "crimson" : "ink"} photo={player.photo} />
+          <p>{player.name}</p>
         </li>
       ))}
     </ul>
@@ -114,7 +139,7 @@ function PodiumReveal({
                   <p className="winner-name">{row.name}</p>
                   <p className="muted">
                     {"score" in row
-                      ? `${rowValue(row)} pts`
+                      ? `${rowValue(row)} correct`
                       : `${rowValue(row)} ${rowValue(row) === 1 ? "vote" : "votes"}`}
                   </p>
                 </div>
@@ -133,10 +158,8 @@ export function HostPage() {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
-  const [showCodes, setShowCodes] = useState(false);
   const [awardStep, setAwardStep] = useState(0);
   const { room, error: roomError } = useRoom(code);
-  const { stations, error: stationError } = useStationSecrets(code, true);
 
   useEffect(() => {
     document.title = `Host · ${GAME_TITLE}`;
@@ -164,7 +187,7 @@ export function HostPage() {
     QRCode.toDataURL(joinUrl, {
       margin: 1,
       width: 320,
-      color: { dark: "#1c130c", light: "#fff4e4" },
+      color: { dark: "#111417", light: "#f4efe6" },
     })
       .then((url) => {
         if (active) setQrUrl(url);
@@ -180,6 +203,7 @@ export function HostPage() {
   const players = registeredPlayers(room);
   const liveCount = connectedPlayers(room).length;
   const phase = room?.phase ?? "lobby";
+  const game = room ? currentRound2Game(room) : null;
 
   useEffect(() => {
     if (!code) return;
@@ -221,35 +245,42 @@ export function HostPage() {
   return (
     <main className="shell host-shell">
       <header className="topbar">
-        <p className="brand">{GAME_TITLE}</p>
+        <p className="brand"><Matryoshka />{GAME_TITLE}</p>
         <p className="role">Host TV</p>
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
       </header>
 
-      {error || roomError || stationError ? (
-        <p className="banner" role="alert">{error || roomError || stationError}</p>
+      {error || roomError ? (
+        <p className="banner" role="alert">{error || roomError}</p>
       ) : null}
 
       {!code ? <p className="status">Creating a room…</p> : null}
 
       {code ? (
         <>
-          <section className="panel stage tv-stage">
+          <PhaseCurtain phase={room?.phase} label={phaseLabel(room)} />
+          <section key={phase} className="panel stage tv-stage">
             {phase === "lobby" ? (
-              <>
-                <p className="kicker">Room code</p>
-                <h1 className="room-code" data-testid="room-code">{code}</h1>
-                <p className="join-line">
-                  Agents open{" "}
-                  <a href={joinUrl}>{joinUrl.replace(/^https?:\/\//, "")}</a>
-                </p>
-                <div className="row">
-                  <button type="button" className="secondary" onClick={() => void copyLink()}>
-                    {copied ? "Copied" : "Copy join link"}
-                  </button>
+              <div className="lobby-stage">
+                <div>
+                  <p className="kicker">Room code</p>
+                  <h1 className="room-code" data-testid="room-code">{code}</h1>
+                  <p className="join-line">
+                    Agents open{" "}
+                    <a href={joinUrl}>{joinUrl.replace(/^https?:\/\//, "")}</a>
+                  </p>
+                  <div className="row">
+                    <button type="button" className="secondary" onClick={() => void copyLink()}>
+                      {copied ? "Copied" : "Copy join link"}
+                    </button>
+                  </div>
+                  {qrUrl ? <img className="qr" src={qrUrl} alt={`QR code to join room ${code}`} /> : null}
                 </div>
-                {qrUrl ? <img className="qr" src={qrUrl} alt={`QR code to join room ${code}`} /> : null}
-              </>
+                <div className="lobby-art">
+                  <DollNest />
+                  <p className="stamp" lang="ru">Совершенно секретно</p>
+                </div>
+              </div>
             ) : phase === "awards" ? (
               <>
                 <p className="kicker" data-testid="host-phase">{phaseLabel(room)}</p>
@@ -271,23 +302,50 @@ export function HostPage() {
               </>
             ) : null}
 
-            {phase === "dance" ? <p className="dance-call">Play the Sasha track, then tap Next.</p> : null}
+            {room?.doubleCount && phase !== "lobby" && phase !== "reveal" && phase !== "awards" && phase !== "ended" ? (
+              <p className="done-card" data-testid="double-count">
+                {room.doubleCount === 1 ? "1 double agent is hiding" : `${room.doubleCount} double agents are hiding`}
+              </p>
+            ) : null}
+
+            {phase === "dance" ? (
+              <>
+                <p className="dance-call">Play the Sasha track. Then agents mark who they danced with.</p>
+                <DollNest dancing className="tv-dance" />
+              </>
+            ) : null}
+
+            {phase === "round2" && game ? (
+              <div className="clue-card">
+                <p>{game.rules}</p>
+                <p className="muted">
+                  Game {(room?.gameIndex ?? 0) + 1} of {ROUND2_GAMES.length}
+                  {game.winnerType === "group" ? " · group win" : " · winner from each group"}
+                </p>
+              </div>
+            ) : null}
+
+            {phase === "round3" && room && !room.huntOpen ? (
+              <p className="dance-call">Each group puts the printed photos in order. Mark 1st, 2nd, and 3rd, then send intel.</p>
+            ) : null}
 
             {phase === "reveal" ? (
               <div className="reveal-block">
-                <p className="thank-you">{room?.reveal?.message ?? THANK_YOU_MESSAGE}</p>
+                {(room?.reveal?.message ?? THANK_YOU_MESSAGE) !== room?.prompt ? (
+                  <p className="thank-you">{room?.reveal?.message ?? THANK_YOU_MESSAGE}</p>
+                ) : null}
                 <h2>Double agents</h2>
-                <DossierGrid players={doubles} />
+                <DoubleAgentReveal players={doubles} />
               </div>
             ) : null}
 
             {phase === "awards" ? <PodiumReveal results={room?.results} step={awardStep} /> : null}
 
-            {phase === "round2" && room?.teams ? (
+            {(phase === "round2" || phase === "round3") && room?.teams ? (
               <GroupBoard room={room} players={players} />
             ) : null}
 
-            {phase !== "reveal" && phase !== "awards" && phase !== "round2" ? (
+            {phase !== "reveal" && phase !== "awards" && phase !== "round2" && phase !== "round3" ? (
               <>
                 <div className="panel-head dossier-head">
                   <h2>Dossiers</h2>
@@ -298,13 +356,13 @@ export function HostPage() {
               </>
             ) : null}
 
-            {phase === "round2" ? (
+            {phase === "round2" || phase === "round3" ? (
               <p className="muted">{liveCount} phones connected</p>
             ) : null}
           </section>
 
           <section className="panel host-controls">
-            <p className="kicker">Laptop controls · hide before projecting if codes are open</p>
+            <p className="kicker">Laptop controls</p>
             <div className="controls">
               <button
                 type="button"
@@ -353,32 +411,93 @@ export function HostPage() {
                   New room
                 </button>
               ) : null}
-              <button
-                type="button"
-                className="secondary"
-                data-testid="toggle-codes"
-                onClick={() => setShowCodes((open) => !open)}
-              >
-                {showCodes ? "Hide station codes" : "Show station codes"}
-              </button>
             </div>
 
-            {showCodes ? (
-              <div className="station-codes" data-testid="station-codes">
-                <h2>Station codes</h2>
-                <p className="muted">Write these on the 8 stations. Keep this panel off the TV.</p>
-                <ul>
-                  {STATION_IDS.map((stationId) => (
-                    <li key={stationId}>
-                      <span>{stationLabel(stationId)}</span>
-                      <strong>{stations?.[stationId] ?? "····"}</strong>
-                    </li>
-                  ))}
-                </ul>
+            {phase === "round2" && room && game ? (
+              <div className="host-game" data-testid="round2-controls">
+                <h2>{game.title}</h2>
+                {game.winnerType === "group" ? (
+                  <div className="controls">
+                    {Object.keys(room.teams ?? {}).map((teamId, index) => (
+                      <button
+                        key={teamId}
+                        type="button"
+                        className={room.round2?.[game.id]?.winnerTeam === teamId ? undefined : "secondary"}
+                        data-testid={`win-group-${teamId}`}
+                        disabled={busy || Boolean(room.round2?.[game.id]?.granted)}
+                        onClick={() => void run(() => markRound2GroupWinner(code, teamId))}
+                      >
+                        Group {index + 1} wins
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  Object.entries(room.teams ?? {}).map(([teamId, members], index) => (
+                    <div key={teamId} className="winner-pick">
+                      <p>Group {index + 1} winner</p>
+                      <div className="controls">
+                        {teamMemberIds(room.teams, teamId).map((uid) => {
+                          const player = players.find((item) => item.uid === uid);
+                          if (!player || !members[uid]) return null;
+                          return (
+                            <button
+                              key={uid}
+                              type="button"
+                              className={room.round2?.[game.id]?.winners?.[teamId] === uid ? undefined : "secondary"}
+                              disabled={busy || Boolean(room.round2?.[game.id]?.granted)}
+                              onClick={() => void run(() => markRound2IndividualWinner(code, teamId, uid))}
+                            >
+                              {player.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+                <button
+                  type="button"
+                  data-testid="grant-round2"
+                  disabled={busy || Boolean(room.round2?.[game.id]?.granted) || !round2WinnersMarked(room, game)}
+                  onClick={() => void run(() => grantRound2Intel(code))}
+                >
+                  {room.round2?.[game.id]?.granted ? "Intel sent" : "Send winner intel"}
+                </button>
               </div>
-            ) : (
-              <p className="muted">Station codes stay hidden until you tap Show station codes.</p>
-            )}
+            ) : null}
+
+            {phase === "round3" && room && !room.huntOpen ? (
+              <div className="host-game" data-testid="photo-controls">
+                <h2>Photo finish</h2>
+                {Object.keys(room.teams ?? {}).map((teamId, index) => (
+                  <div key={teamId} className="winner-pick">
+                    <p>Group {index + 1}</p>
+                    <div className="controls">
+                      {([1, 2, 3] as const).map((place) => (
+                        <button
+                          key={place}
+                          type="button"
+                          className={room.photoPlaces?.[teamId] === place ? undefined : "secondary"}
+                          data-testid={`place-${teamId}-${place}`}
+                          disabled={busy}
+                          onClick={() => void run(() => markPhotoPlace(code, teamId, place))}
+                        >
+                          {place === 1 ? "1st" : place === 2 ? "2nd" : "3rd"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  data-testid="grant-photo"
+                  disabled={busy}
+                  onClick={() => void run(() => grantPhotoIntel(code))}
+                >
+                  Send photo intel
+                </button>
+              </div>
+            ) : null}
           </section>
         </>
       ) : null}

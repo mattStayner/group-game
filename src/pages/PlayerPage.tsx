@@ -1,21 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { cleanPlayCode } from "../lib/codes";
+import { DollNest, Matryoshka } from "../components/Matryoshka";
 import {
-  COVER_NAMES,
+  BOOK_NAMES,
   GAME_TITLE,
-  NAME_MAX,
-  STATION_IDS,
+  ROUND2_GAMES,
   VOTE_CATEGORIES,
 } from "../lib/content";
 import { auth, emulatorMode } from "../lib/firebase";
 import {
-  foundTeammates,
+  contacted,
+  currentRound2Game,
   handshakeTarget,
   huntPickCount,
-  pairFound,
-  stationLabel,
-  teamComplete,
   teamIdFor,
   teamMemberIds,
 } from "../lib/game";
@@ -24,19 +21,20 @@ import {
   askAgent,
   completeAsk,
   describeError,
-  dismissReveal,
+  dismissIntel,
   joinRoom,
   readPlayerSession,
+  recordContactIntel,
   registeredPlayers,
   respondToAsk,
   resumeRoom,
+  submitDanceMarks,
   submitHuntGuesses,
-  submitStation,
   submitVotes,
   type PlayerSession,
 } from "../lib/rooms";
 import { useAgentSecret, useRoom } from "../lib/useRoom";
-import type { ConnectedPlayer, PlayerVotes, Room, VoteCategory } from "../types";
+import type { AgentSecret, ConnectedPlayer, PlayerVotes, Room, VoteCategory } from "../types";
 
 function queryCode(params: URLSearchParams): string {
   return (params.get("room") ?? "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4);
@@ -150,7 +148,7 @@ function DossierPick({
   );
 }
 
-function GroupStart({
+function GroupCard({
   room,
   uid,
   players,
@@ -160,16 +158,92 @@ function GroupStart({
   players: ConnectedPlayer[];
 }) {
   const teamId = uid ? teamIdFor(room.teams, uid) : null;
-  const startId = teamId ? room.starts?.[teamId] : undefined;
   const members = teamMemberIds(room.teams, teamId)
     .map((memberId) => players.find((player) => player.uid === memberId))
     .filter((player): player is ConnectedPlayer => Boolean(player));
-  if (!teamId || !startId) return null;
+  if (!teamId) return null;
+  const groupNumber = Number(teamId.replace("t", ""));
   return (
     <div className="group-start" data-testid="group-start">
-      <p className="done-card">Start at {stationLabel(startId)}</p>
+      <p className="done-card">You are in Group {groupNumber}</p>
       <p className="muted">Your group: {members.map((player) => player.name).join(", ")}</p>
     </div>
+  );
+}
+
+function RoleBanner({ secret, doubleCount }: { secret: AgentSecret | null; doubleCount?: number }) {
+  if (!secret?.role) return <p className="muted">Waiting for your sealed orders…</p>;
+  return (
+    <p className={secret.role === "double" ? "clue-card" : "done-card"} data-testid="role-banner">
+      {secret.role === "double"
+        ? "You are a double agent. Keep it quiet."
+        : doubleCount === 1
+          ? "You are a loyal spy. Find the double agent."
+          : `You are a loyal spy. Find the ${doubleCount ?? ""} double agents.`}
+    </p>
+  );
+}
+
+function IntelDialog({
+  secret,
+  players,
+  busy,
+  onDismiss,
+}: {
+  secret: AgentSecret | null;
+  players: ConnectedPlayer[];
+  busy: boolean;
+  onDismiss: () => Promise<void>;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const pending = secret?.pendingIntel;
+  const names = pending?.names ? Object.keys(pending.names) : pending?.target ? [pending.target] : [];
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (pending) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [pending]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="name-dialog"
+      aria-labelledby="intel-title"
+      onCancel={(event) => event.preventDefault()}
+    >
+      <h2 id="intel-title">{pending?.kind === "loyal" ? "Loyal agent intel" : "File updated"}</h2>
+      {pending?.kind === "loyal" ? (
+        <p className="done-card">
+          Mark these loyal agents in your book:{" "}
+          {names.map((uid) => players.find((player) => player.uid === uid)?.name ?? "Unknown").join(", ")}
+        </p>
+      ) : (
+        <ul className="intel-list">
+          {names.map((uid) => {
+            const player = players.find((item) => item.uid === uid);
+            const role = secret?.checks?.[uid] ?? pending?.role;
+            return (
+              <li key={uid}>
+                <strong>{player?.name ?? "That agent"}</strong>
+                {": "}
+                {role === "double" ? "double agent" : "loyal spy"}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="muted">Write it in your book with the spy pen, then continue.</p>
+      <div className="dialog-actions">
+        <button type="button" data-testid="dismiss-intel" disabled={busy} onClick={() => void onDismiss()}>
+          Continue
+        </button>
+      </div>
+    </dialog>
   );
 }
 
@@ -178,36 +252,27 @@ function RoundOne({
   uid,
   players,
   asked,
-  reveal,
   busy,
   onAsk,
   onRespond,
   onAnswered,
-  onDismissReveal,
 }: {
   room: Room;
   uid: string;
   players: ConnectedPlayer[];
-  asked: Record<string, "ally" | "other">;
-  reveal?: { target: string; ally: boolean };
+  asked: Record<string, true>;
   busy: boolean;
   onAsk: (targetUid: string) => Promise<void>;
   onRespond: (accept: boolean) => Promise<void>;
   onAnswered: () => Promise<void>;
-  onDismissReveal: () => Promise<void>;
 }) {
   const incoming = room.handshakes?.[uid];
   const outgoing = Object.entries(room.handshakes ?? {}).find(([, handshake]) => handshake.from === uid);
   const outgoingTarget = outgoing ? players.find((player) => player.uid === outgoing[0]) : undefined;
   const incomingFrom = incoming ? players.find((player) => player.uid === incoming.from) : undefined;
-  const revealTarget = reveal ? players.find((player) => player.uid === reveal.target) : undefined;
-  const teamId = teamIdFor(room.teams, uid);
-  const done = teamComplete(room, teamId);
-  const found = foundTeammates(room, uid);
   const locked = Boolean(handshakeTarget(room, uid) || room.active?.[uid]);
   const incomingDialog = useRef<HTMLDialogElement>(null);
   const questionDialog = useRef<HTMLDialogElement>(null);
-  const revealDialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     const dialog = incomingDialog.current;
@@ -229,35 +294,10 @@ function RoundOne({
     }
   }, [outgoing?.[1].status]);
 
-  useEffect(() => {
-    const dialog = revealDialog.current;
-    if (!dialog) return;
-    if (reveal) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [reveal]);
-
   return (
-    <section className="panel player-stage" data-testid="player-state">
-      <p className="kicker">Round 1</p>
-      {done ? (
-        <>
-          <h1 data-testid="player-prompt">Mission accomplished</h1>
-          <p className="done-card">Your team found every comrade.</p>
-          <p className="muted">Keep helping other agents if they ask. Wait for the host.</p>
-        </>
-      ) : (
-        <>
-          <h1 data-testid="player-prompt">{room.prompt}</h1>
-          <p className="muted">
-            {found.length === 0
-              ? "Ask anyone a question. After they answer, you will learn if they are on your team."
-              : `Comrades found: ${found.length}`}
-          </p>
-        </>
-      )}
+    <>
+      <h1 data-testid="player-prompt">{room.prompt}</h1>
+      <p className="muted">Ask anyone a question. After they answer, your phone will tell you if they are a double agent. Mark your book.</p>
 
       {incoming?.status === "accepted" ? (
         <p className="done-card">Answer {incomingFrom?.name ?? "the other agent"}'s question out loud.</p>
@@ -270,18 +310,15 @@ function RoundOne({
         {players
           .filter((player) => player.uid !== uid)
           .map((player) => {
-            const teammate = pairFound(room, uid, player.uid);
-            const alreadyAsked = Boolean(asked[player.uid]);
+            const alreadyAsked = Boolean(asked[player.uid] || contacted(room, uid, player.uid));
             const targetBusy = Boolean(handshakeTarget(room, player.uid) || room.active?.[player.uid]);
             return (
               <li key={player.uid} className="mission">
                 <img src={player.photo} alt="" />
                 <div>
                   <p className="winner-name">{player.name}</p>
-                  {teammate ? (
-                    <p className="good">Comrade found</p>
-                  ) : alreadyAsked ? (
-                    <p className="muted">Asked</p>
+                  {alreadyAsked ? (
+                    <p className="muted">Checked</p>
                   ) : (
                     <button
                       type="button"
@@ -335,26 +372,7 @@ function RoundOne({
           </button>
         </div>
       </dialog>
-
-      <dialog
-        ref={revealDialog}
-        className="name-dialog"
-        aria-labelledby="reveal-title"
-        onCancel={(event) => event.preventDefault()}
-      >
-        <h2 id="reveal-title">{reveal?.ally ? "Comrade found!" : "This might be a double-agent."}</h2>
-        <p className={reveal?.ally ? "done-card" : "clue-card"}>
-          {reveal?.ally
-            ? `${revealTarget?.name ?? "That agent"} is on your team.`
-            : "Get out of there quick."}
-        </p>
-        <div className="dialog-actions">
-          <button type="button" data-testid="dismiss-reveal" disabled={busy} onClick={() => void onDismissReveal()}>
-            Continue
-          </button>
-        </div>
-      </dialog>
-    </section>
+    </>
   );
 }
 
@@ -369,17 +387,15 @@ export function PlayerPage() {
   const [code, setCode] = useState(() => queryCode(params) || readPlayerSession()?.code || "");
   const [name, setName] = useState(() => readPlayerSession()?.name ?? "");
   const [photo, setPhoto] = useState<string | null>(null);
-  const [showNames, setShowNames] = useState(false);
   const [showSelfiePrompt, setShowSelfiePrompt] = useState(false);
-  const nameDialogRef = useRef<HTMLDialogElement>(null);
   const selfieDialogRef = useRef<HTMLDialogElement>(null);
   const selfieFromPrompt = useRef(false);
   const [session, setSession] = useState<PlayerSession | null>(null);
   const [booting, setBooting] = useState(resumeTarget !== null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [huntPicks, setHuntPicks] = useState<string[]>([]);
+  const [dancePicks, setDancePicks] = useState<string[]>([]);
   const [votes, setVotes] = useState<PlayerVotes>({});
   const [voteIndex, setVoteIndex] = useState(0);
   const voteAdvanceTimer = useRef<number | null>(null);
@@ -468,21 +484,12 @@ export function PlayerPage() {
   const me = uid && room?.players ? room.players[uid] : undefined;
   const players = registeredPlayers(room);
   const phase = room?.phase;
-  const huntNeeded = huntPickCount(players.length);
+  const huntNeeded = huntPickCount(room?.doubleCount, players.length);
   const takenNames = useMemo(
     () => new Set(players.map((player) => player.name.toLowerCase())),
     [players],
   );
-
-  useEffect(() => {
-    const dialog = nameDialogRef.current;
-    if (!dialog) return;
-    if (showNames) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [showNames]);
+  const game = room ? currentRound2Game(room) : null;
 
   useEffect(() => {
     const dialog = selfieDialogRef.current;
@@ -512,10 +519,29 @@ export function PlayerPage() {
     }
   }, [phase, me?.votes]);
 
+  useEffect(() => {
+    if (!session || !room || !uid || phase !== "round1") return;
+    const pending = players
+      .filter((player) => player.uid !== uid && contacted(room, uid, player.uid) && !secret?.checks?.[player.uid])
+      .map((player) => player.uid);
+    if (pending.length === 0) return;
+    void recordContactIntel(session.code, pending[0]).catch((err: unknown) => {
+      setError(describeError(err));
+    });
+  }, [session, room, uid, phase, players, secret?.checks]);
+
+  useEffect(() => {
+    if (me?.danceMarks) setDancePicks(Object.keys(me.danceMarks));
+  }, [me?.danceMarks]);
+
+  useEffect(() => {
+    if (me?.huntGuesses) setHuntPicks(Object.keys(me.huntGuesses));
+  }, [me?.huntGuesses]);
+
   return (
     <main className="shell player-shell">
       <header className="topbar">
-        <p className="brand">{GAME_TITLE}</p>
+        <p className="brand"><Matryoshka />{GAME_TITLE}</p>
         <p className="role">Agent</p>
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
       </header>
@@ -528,6 +554,7 @@ export function PlayerPage() {
 
       {!booting && !session ? (
         <form className="panel join-form" onSubmit={(event) => void onSubmit(event)}>
+          <DollNest />
           <h1>Register</h1>
           <label htmlFor="room-code">Room code</label>
           <input
@@ -540,47 +567,21 @@ export function PlayerPage() {
             maxLength={4}
             onChange={(event) => setCode(event.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4))}
           />
-          <label htmlFor="display-name">Cover name</label>
-          <input
-            id="display-name"
-            data-testid="name-input"
-            value={name}
-            autoComplete="nickname"
-            maxLength={NAME_MAX}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <button type="button" className="name-hint" onClick={() => setShowNames(true)}>
-            Help me think of a fun name
-          </button>
-          <dialog
-            ref={nameDialogRef}
-            className="name-dialog"
-            aria-labelledby="name-dialog-title"
-            onClose={() => setShowNames(false)}
-            onClick={(event) => {
-              if (event.target === nameDialogRef.current) setShowNames(false);
-            }}
-          >
-            <h2 id="name-dialog-title">Pick a fun cover name</h2>
-            <div className="name-picks">
-              {COVER_NAMES.filter((option) => !takenNames.has(option.toLowerCase())).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  className="secondary"
-                  onClick={() => {
-                    setName(option);
-                    setShowNames(false);
-                  }}
-                >
-                  {option}
-                </button>
-              ))}
-            </div>
-            <button type="button" className="secondary" onClick={() => setShowNames(false)}>
-              Close
-            </button>
-          </dialog>
+          <p className="muted">Pick your name from the spy book.</p>
+          <div className="name-picks" data-testid="name-picks">
+            {BOOK_NAMES.filter((option) => !takenNames.has(option.toLowerCase())).map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={name === option ? undefined : "secondary"}
+                data-testid={`name-${option}`}
+                onClick={() => setName(option)}
+              >
+                {option}
+              </button>
+            ))}
+          </div>
+          {name ? <p className="done-card">Cover name: {name}</p> : null}
           <label htmlFor="selfie">Selfie</label>
           <input
             id="selfie"
@@ -670,113 +671,109 @@ export function PlayerPage() {
           <h1>{me.name}</h1>
           <p className="room-chip">{session.code}</p>
           <p className="status" data-testid="player-prompt">Waiting for the host</p>
+          <DollNest />
         </section>
       ) : null}
 
       {session && room && me && uid && phase === "round1" ? (
-        <RoundOne
-          room={room}
-          uid={uid}
-          players={players}
-          asked={me.asked ?? {}}
-          reveal={me.reveal}
-          busy={busy}
-          onAsk={(targetUid) => run(() => askAgent(session.code, targetUid))}
-          onRespond={(accept) => run(() => respondToAsk(session.code, accept))}
-          onAnswered={() => run(() => completeAsk(session.code))}
-          onDismissReveal={() => run(() => dismissReveal(session.code))}
-        />
+        <section className="panel player-stage" data-testid="player-state">
+          <p className="kicker">Round 1</p>
+          <RoleBanner secret={secret} doubleCount={room.doubleCount} />
+          <RoundOne
+            room={room}
+            uid={uid}
+            players={players}
+            asked={me.asked ?? {}}
+            busy={busy}
+            onAsk={(targetUid) => run(() => askAgent(session.code, targetUid))}
+            onRespond={(accept) => run(() => respondToAsk(session.code, accept))}
+            onAnswered={() => run(() => completeAsk(session.code))}
+          />
+        </section>
       ) : null}
 
       {session && room && me && phase === "round2" ? (
         <section className="panel player-stage" data-testid="player-state">
           <p className="kicker">Round 2</p>
-          <h1 data-testid="player-prompt">{room.prompt}</h1>
-          <GroupStart room={room} uid={uid} players={players} />
-          <ul className="mission-list">
-            {STATION_IDS.map((stationId) => {
-              const done = Boolean(me.stations?.[stationId]);
-              return (
-                <li key={stationId} className="mission">
-                  <div>
-                    <p className="winner-name">{stationLabel(stationId)}</p>
-                    {done ? (
-                      <p className="good">Station complete</p>
-                    ) : (
-                      <form
-                        className="code-form"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void run(() => submitStation(session.code, stationId, drafts[stationId] ?? ""));
-                        }}
-                      >
-                        <input
-                          value={drafts[stationId] ?? ""}
-                          maxLength={4}
-                          autoCapitalize="characters"
-                          placeholder="CODE"
-                          onChange={(event) =>
-                            setDrafts((current) => ({ ...current, [stationId]: cleanPlayCode(event.target.value) }))
-                          }
-                        />
-                        <button type="submit" disabled={busy || (drafts[stationId] ?? "").length !== 4}>
-                          Check
-                        </button>
-                      </form>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <RoleBanner secret={secret} doubleCount={room.doubleCount} />
+          <h1 data-testid="player-prompt">{game?.title ?? room.prompt}</h1>
+          <GroupCard room={room} uid={uid} players={players} />
+          {game ? <p className="clue-card">{game.rules}</p> : <p className="muted">Wait for the host.</p>}
+          {ROUND2_GAMES.length > 0 ? (
+            <p className="muted">
+              Game {(room.gameIndex ?? 0) + 1} of {ROUND2_GAMES.length}. Winners get a loyal name.
+            </p>
+          ) : null}
         </section>
       ) : null}
 
       {session && room && me && phase === "dance" ? (
         <section className="panel player-stage" data-testid="player-state">
           <p className="kicker">Sasha break</p>
+          <DollNest dancing />
+          <RoleBanner secret={secret} doubleCount={room.doubleCount} />
           <h1 data-testid="player-prompt">{room.prompt}</h1>
+          <p className="muted">After the dance, mark everyone you danced with.</p>
+          <DossierPick
+            players={players}
+            selected={dancePicks}
+            disabledUid={uid ?? undefined}
+            onPick={(picked) => {
+              setDancePicks((current) =>
+                current.includes(picked) ? current.filter((item) => item !== picked) : [...current, picked],
+              );
+            }}
+          />
+          <button
+            type="button"
+            data-testid="submit-dance"
+            disabled={busy}
+            onClick={() => void run(() => submitDanceMarks(session.code, dancePicks))}
+          >
+            {me.danceMarks ? "Update dance partners" : "Lock dance partners"}
+          </button>
         </section>
       ) : null}
 
       {session && room && me && phase === "round3" ? (
         <section className="panel player-stage" data-testid="player-state">
           <p className="kicker">Round 3</p>
+          <RoleBanner secret={secret} doubleCount={room.doubleCount} />
           <h1 data-testid="player-prompt">{room.prompt}</h1>
-          <p className="clue-card">{secret?.clue ?? "Waiting for your clue…"}</p>
-          {secret?.role === "double" ? (
-            <p className="muted">You are a double agent. Keep it quiet and muddy the clues.</p>
+          <GroupCard room={room} uid={uid} players={players} />
+          {!room.huntOpen ? (
+            <p className="muted">Put the printed photos in order with your group. Fastest groups get loyal names.</p>
           ) : (
-            <p className="muted">
-              Share clues. Find the {huntNeeded === 1 ? "double agent" : `${huntNeeded} double agents`}.
-            </p>
+            <>
+              <p>Pick {huntNeeded === 1 ? "1 suspect" : `${huntNeeded} suspects`}.</p>
+              <DossierPick
+                players={players}
+                selected={huntPicks}
+                disabledUid={uid ?? undefined}
+                onPick={(picked) => {
+                  setHuntPicks((current) => {
+                    if (current.includes(picked)) return current.filter((item) => item !== picked);
+                    if (current.length >= huntNeeded) return current;
+                    return [...current, picked];
+                  });
+                }}
+              />
+              <button
+                type="button"
+                data-testid="lock-guesses"
+                disabled={busy || huntPicks.length !== huntNeeded}
+                onClick={() => void run(() => submitHuntGuesses(session.code, huntPicks, players.length, room.doubleCount))}
+              >
+                {me.huntGuesses ? "Update guesses" : "Lock guesses"}
+              </button>
+            </>
           )}
-          <p>Pick {huntNeeded === 1 ? "1 suspect" : `${huntNeeded} suspects`}.</p>
-          <DossierPick
-            players={players}
-            selected={huntPicks}
-            disabledUid={uid ?? undefined}
-            onPick={(picked) => {
-              setHuntPicks((current) => {
-                if (current.includes(picked)) return current.filter((item) => item !== picked);
-                if (current.length >= huntNeeded) return current;
-                return [...current, picked];
-              });
-            }}
-          />
-          <button
-            type="button"
-            disabled={busy || huntPicks.length !== huntNeeded}
-            onClick={() => void run(() => submitHuntGuesses(session.code, huntPicks, players.length))}
-          >
-            {me.huntGuesses ? "Update guesses" : "Lock guesses"}
-          </button>
         </section>
       ) : null}
 
-      {session && room && me && (phase === "reveal" || phase === "parade") ? (
+      {session && room && me && phase === "reveal" ? (
         <section className="panel player-stage" data-testid="player-state">
-          <p className="kicker">{phase === "parade" ? "Parade" : "Reveal"}</p>
+          <p className="kicker">Reveal</p>
           <h1 data-testid="player-prompt">{room.prompt}</h1>
         </section>
       ) : null}
@@ -819,6 +816,15 @@ export function PlayerPage() {
           <h1 data-testid="player-prompt">{room.prompt}</h1>
           <p className="muted">Look at the TV for the winners.</p>
         </section>
+      ) : null}
+
+      {session && room && me ? (
+        <IntelDialog
+          secret={secret}
+          players={players}
+          busy={busy}
+          onDismiss={() => run(() => dismissIntel(session.code))}
+        />
       ) : null}
     </main>
   );

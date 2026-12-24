@@ -13,7 +13,7 @@ function roomBody(hostUid, createdAt = Date.now()) {
     status: "lobby",
     phase: "lobby",
     round: 0,
-    prompt: "Register with a cover name and selfie",
+    prompt: "Pick a book name and take a selfie",
     createdAt,
   };
 }
@@ -80,27 +80,13 @@ try {
   await step("host reads the room", () => assertSucceeds(get(ref(hostDb, "rooms/ABCD"))));
   await step("player reads the room", () => assertSucceeds(get(ref(playerDb, "rooms/ABCD"))));
 
-  await step("host writes station codes", () =>
-    assertSucceeds(set(ref(hostDb, "secrets/ABCD/stations"), {
-      s1: "WXYZ",
-      s2: "QRST",
-      s3: "HJKL",
-      s4: "MNPQ",
-      s5: "BCDF",
-      s6: "GHJK",
-      s7: "LMNP",
-      s8: "RSTV",
-    })),
-  );
-  await step("host reads station codes", () => assertSucceeds(get(ref(hostDb, "secrets/ABCD/stations"))));
-  await step("player cannot read station codes", () => assertFails(get(ref(playerDb, "secrets/ABCD/stations"))));
-
   await step("host updates the phase", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
       status: "live",
       phase: "round1",
       round: 1,
-      prompt: "Ask other spies questions and find everyone on your team",
+      prompt: "There is 1 double agent. Handshake, then mark your book",
+      doubleCount: 1,
     })),
   );
 
@@ -109,13 +95,13 @@ try {
   );
 
   await step("player writes their own node", () =>
-    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}`), playerBody("Sam"))),
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}`), playerBody("Amber Shadow"))),
   );
   await step("second player writes their own node", () =>
-    assertSucceeds(set(ref(otherDb, `rooms/ABCD/players/${PLAYER_TWO}`), playerBody("Jo"))),
+    assertSucceeds(set(ref(otherDb, `rooms/ABCD/players/${PLAYER_TWO}`), playerBody("Baba Yaga"))),
   );
   await step("player cannot write someone else's node", () =>
-    assertFails(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_TWO}`), playerBody("Sam"))),
+    assertFails(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_TWO}`), playerBody("Amber Shadow"))),
   );
   await step("player cannot add an unknown field", () =>
     assertFails(update(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}`), { score: 9 })),
@@ -125,7 +111,7 @@ try {
   );
   await step("player cannot register without a selfie", () =>
     assertFails(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}`), {
-      name: "Sam",
+      name: "Amber Shadow",
       connected: true,
       joinedAt: Date.now(),
     })),
@@ -137,11 +123,20 @@ try {
   await step("second player writes their own agent code", () =>
     assertSucceeds(set(ref(otherDb, `secrets/ABCD/agents/${PLAYER_TWO}`), { code: "WXYZ" })),
   );
+  await step("host assigns private roles", () =>
+    assertSucceeds(update(ref(hostDb), {
+      [`secrets/ABCD/agents/${PLAYER_ONE}/role`]: "spy",
+      [`secrets/ABCD/agents/${PLAYER_TWO}/role`]: "double",
+    })),
+  );
   await step("player can read their own secret", () =>
     assertSucceeds(get(ref(playerDb, `secrets/ABCD/agents/${PLAYER_ONE}`))),
   );
   await step("player cannot read another agent secret", () =>
     assertFails(get(ref(playerDb, `secrets/ABCD/agents/${PLAYER_TWO}`))),
+  );
+  await step("player cannot read another agent role before contact", () =>
+    assertFails(get(ref(playerDb, `secrets/ABCD/agents/${PLAYER_TWO}/role`))),
   );
   await step("host can read all agent secrets", () =>
     assertSucceeds(get(ref(hostDb, "secrets/ABCD/agents"))),
@@ -149,11 +144,13 @@ try {
   await step("player cannot write another agent code", () =>
     assertFails(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_TWO}/code`), "QQQQ")),
   );
+  await step("player cannot write another agent loyal intel", () =>
+    assertFails(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_TWO}/loyals/${PLAYER_ONE}`), true)),
+  );
 
   await step("host assigns teams", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
       teams: { t1: { [PLAYER_ONE]: true, [PLAYER_TWO]: true } },
-      starts: { t1: "s1" },
     })),
   );
   await step("player can lock a handshake", () =>
@@ -173,14 +170,23 @@ try {
   await step("askee can accept a handshake", () =>
     assertSucceeds(set(ref(otherDb, `rooms/ABCD/handshakes/${PLAYER_TWO}/status`), "accepted")),
   );
-  await step("asker can record a teammate find", () =>
-    assertSucceeds(set(ref(playerDb, `rooms/ABCD/finds/t1/${PLAYER_ONE}~${PLAYER_TWO}`), true)),
-  );
-  await step("asker can mark the team done", () =>
-    assertSucceeds(set(ref(playerDb, "rooms/ABCD/teamDone/t1"), Date.now())),
+  await step("asker can record a contact", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/contacts/${PLAYER_ONE}~${PLAYER_TWO}`), true)),
   );
   await step("asker can record the ask", () =>
-    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/asked/${PLAYER_TWO}`), "ally")),
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/asked/${PLAYER_TWO}`), true)),
+  );
+  await step("player cannot mark seen before contact", () =>
+    assertFails(set(ref(playerDb, `proofs/ABCD/seen/${PLAYER_ONE}/missing-player`), true)),
+  );
+  await step("asker can mark the partner as seen", () =>
+    assertSucceeds(set(ref(playerDb, `proofs/ABCD/seen/${PLAYER_ONE}/${PLAYER_TWO}`), true)),
+  );
+  await step("asker can read the partner role after contact", () =>
+    assertSucceeds(get(ref(playerDb, `secrets/ABCD/agents/${PLAYER_TWO}/role`))),
+  );
+  await step("asker can store a private check", () =>
+    assertSucceeds(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_ONE}/checks/${PLAYER_TWO}`), "double")),
   );
   await step("outsider cannot open a handshake as someone else", () =>
     assertFails(set(ref(otherDb, `rooms/ABCD/handshakes/${PLAYER_ONE}`), {
@@ -199,40 +205,65 @@ try {
     }
   });
 
-  await step("host moves to stations", () =>
+  await step("host moves to minute to win it", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
       status: "live",
       phase: "round2",
       round: 2,
-      prompt: "Start at your group's station, then finish every station",
+      prompt: "Placeholder group game",
+      gameIndex: 0,
     })),
   );
-  await step("wrong station code is rejected", () =>
-    assertFails(set(ref(playerDb, `proofs/ABCD/${PLAYER_ONE}/stations/s1`), "AAAA")),
+  await step("host marks a group winner", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD/round2/g1"), { winnerTeam: "t1" })),
   );
-  await step("matching station code is accepted", () =>
-    assertSucceeds(set(ref(playerDb, `proofs/ABCD/${PLAYER_ONE}/stations/s1`), "WXYZ")),
+  await step("host grants loyal intel", () =>
+    assertSucceeds(set(ref(hostDb, `secrets/ABCD/agents/${PLAYER_ONE}/loyals/${PLAYER_TWO}`), true)),
   );
-  await step("player can mark a proven station", () =>
-    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/stations/s1`), true)),
+  await step("player cannot grant themselves loyal intel", () =>
+    assertFails(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_ONE}/loyals/${PLAYER_TWO}`), true)),
+  );
+  await step("player cannot rewrite their own role", () =>
+    assertFails(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_ONE}/role`), "double")),
   );
 
-  await step("host assigns a private clue", () =>
-    assertSucceeds(update(ref(hostDb, `secrets/ABCD/agents/${PLAYER_ONE}`), {
-      role: "spy",
-      clue: "Thank you for coming tonight",
+  await step("host moves to the dance", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
+      status: "live",
+      phase: "dance",
+      round: 2,
+      prompt: "Sasha break! Dance, then mark who you danced with",
     })),
   );
+  await step("player marks a dance partner", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/danceMarks/${PLAYER_TWO}`), true)),
+  );
+  await step("player can mark a dance partner as seen", () =>
+    assertSucceeds(set(ref(playerDb, `proofs/ABCD/seen/${PLAYER_ONE}/${PLAYER_TWO}`), true)),
+  );
+
   await step("player listener receives the next phase", async () => {
     const seen = waitForValue(playerDb, "rooms/ABCD/phase", "round3");
     await update(ref(hostDb, "rooms/ABCD"), {
       status: "live",
       phase: "round3",
       round: 3,
-      prompt: "Share clues. Three double agents are hiding",
+      prompt: "Put the photos in order, then name the double agents",
     });
     await seen;
   });
+  await step("host marks photo places", () =>
+    assertSucceeds(set(ref(hostDb, "rooms/ABCD/photoPlaces/t1"), 1)),
+  );
+  await step("host opens the hunt", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
+      huntOpen: true,
+      prompt: "Name the 1 double agent",
+    })),
+  );
+  await step("player locks hunt guesses", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/huntGuesses`), { [PLAYER_TWO]: true })),
+  );
   await step("player cannot read public doubles during the hunt", async () => {
     const snap = await get(ref(playerDb, "rooms/ABCD/reveal"));
     if (snap.exists()) throw new Error("reveal leaked during round 3");

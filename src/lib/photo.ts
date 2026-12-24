@@ -22,9 +22,9 @@ export function placeholderSelfie(name: string): string {
   canvas.height = 240;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Could not prepare a portrait.");
-  context.fillStyle = "#2c1d13";
+  context.fillStyle = "#7a1a1f";
   context.fillRect(0, 0, 240, 240);
-  context.fillStyle = "#ffd166";
+  context.fillStyle = "#f0cd86";
   context.font = "bold 112px 'Segoe UI', sans-serif";
   context.textAlign = "center";
   context.textBaseline = "middle";
