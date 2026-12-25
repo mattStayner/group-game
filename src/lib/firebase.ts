@@ -1,5 +1,5 @@
 import { initializeApp, type FirebaseApp } from "firebase/app";
-import { connectAuthEmulator, getAuth, type Auth } from "firebase/auth";
+import { browserLocalPersistence, connectAuthEmulator, getAuth, setPersistence, type Auth } from "firebase/auth";
 import { connectDatabaseEmulator, getDatabase, type Database } from "firebase/database";
 
 const useEmulator = import.meta.env.VITE_FIREBASE_EMULATOR === "true";
@@ -33,6 +33,9 @@ const firebaseConfig = useEmulator
 export const firebaseApp: FirebaseApp | null = configError ? null : initializeApp(firebaseConfig);
 export const auth: Auth | null = firebaseApp ? getAuth(firebaseApp) : null;
 export const db: Database | null = firebaseApp ? getDatabase(firebaseApp) : null;
+export const authPersistenceReady: Promise<void> = auth
+  ? setPersistence(auth, browserLocalPersistence).then(() => undefined).catch(() => undefined)
+  : Promise.resolve();
 
 const emulatorFlag = globalThis as { __partyEmulatorsConnected?: boolean };
 

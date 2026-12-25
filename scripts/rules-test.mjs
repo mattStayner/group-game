@@ -197,6 +197,26 @@ try {
     })),
   );
 
+  await step("asker can cancel a pending handshake", async () => {
+    await assertSucceeds(set(ref(hostDb, "rooms/ABCD/active"), null));
+    await assertSucceeds(set(ref(hostDb, "rooms/ABCD/handshakes"), null));
+    await assertSucceeds(set(ref(playerDb, "rooms/ABCD/active/player-one"), "player-two"));
+    await assertSucceeds(set(ref(playerDb, "rooms/ABCD/active/player-two"), "player-one"));
+    await assertSucceeds(set(ref(playerDb, "rooms/ABCD/handshakes/player-two"), {
+      from: PLAYER_ONE,
+      status: "pending",
+      question: "What snack would you pack for a stakeout?",
+      createdAt: Date.now(),
+    }));
+    await assertSucceeds(set(ref(playerDb, "rooms/ABCD/handshakes/player-two"), null));
+  });
+  await step("host can clear stuck handshakes", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), { handshakes: null, active: null })),
+  );
+  await step("player cannot clear every handshake", () =>
+    assertFails(update(ref(playerDb, "rooms/ABCD"), { handshakes: null, active: null })),
+  );
+
   await step("host sees both players", async () => {
     const snap = await get(ref(hostDb, "rooms/ABCD/players"));
     const players = snap.val();
@@ -293,6 +313,19 @@ try {
   );
   await step("codes must be four letters", () =>
     assertFails(set(ref(hostDb, "rooms/STALE"), roomBody(HOST))),
+  );
+
+  await step("host creates a lobby for removal", () =>
+    assertSucceeds(set(ref(hostDb, "rooms/WXYZ"), roomBody(HOST))),
+  );
+  await step("player joins the removal lobby", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/WXYZ/players/${PLAYER_ONE}`), playerBody("Amber Room"))),
+  );
+  await step("player cannot remove another player", () =>
+    assertFails(set(ref(otherDb, `rooms/WXYZ/players/${PLAYER_ONE}`), null)),
+  );
+  await step("host can remove a lobby player", () =>
+    assertSucceeds(set(ref(hostDb, `rooms/WXYZ/players/${PLAYER_ONE}`), null)),
   );
 } finally {
   await testEnv.cleanup();

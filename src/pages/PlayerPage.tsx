@@ -19,6 +19,8 @@ import {
 import { compressSelfie } from "../lib/photo";
 import {
   askAgent,
+  cancelAsk,
+  clearPlayerSession,
   completeAsk,
   describeError,
   dismissIntel,
@@ -27,6 +29,7 @@ import {
   recordContactIntel,
   registeredPlayers,
   respondToAsk,
+  resumeIfRegistered,
   resumeRoom,
   submitDanceMarks,
   submitHuntGuesses,
@@ -254,6 +257,7 @@ function RoundOne({
   asked,
   busy,
   onAsk,
+  onCancel,
   onRespond,
   onAnswered,
 }: {
@@ -263,6 +267,7 @@ function RoundOne({
   asked: Record<string, true>;
   busy: boolean;
   onAsk: (targetUid: string) => Promise<void>;
+  onCancel: () => Promise<void>;
   onRespond: (accept: boolean) => Promise<void>;
   onAnswered: () => Promise<void>;
 }) {
@@ -303,7 +308,12 @@ function RoundOne({
         <p className="done-card">Answer {incomingFrom?.name ?? "the other agent"}'s question out loud.</p>
       ) : null}
       {outgoing?.[1].status === "pending" ? (
-        <p className="muted">Waiting for {outgoingTarget?.name ?? "that agent"} to accept.</p>
+        <>
+          <p className="muted">Waiting for {outgoingTarget?.name ?? "that agent"} to accept.</p>
+          <button type="button" className="secondary" data-testid="cancel-ask" disabled={busy} onClick={() => void onCancel()}>
+            Cancel
+          </button>
+        </>
       ) : null}
 
       <ul className="mission-list">
@@ -378,12 +388,6 @@ function RoundOne({
 
 export function PlayerPage() {
   const [params] = useSearchParams();
-  const [resumeTarget] = useState(() => {
-    const preset = queryCode(params);
-    const existing = readPlayerSession();
-    if (existing && (!preset || preset === existing.code)) return existing;
-    return null;
-  });
   const [code, setCode] = useState(() => queryCode(params) || readPlayerSession()?.code || "");
   const [name, setName] = useState(() => readPlayerSession()?.name ?? "");
   const [photo, setPhoto] = useState<string | null>(null);
@@ -391,7 +395,7 @@ export function PlayerPage() {
   const selfieDialogRef = useRef<HTMLDialogElement>(null);
   const selfieFromPrompt = useRef(false);
   const [session, setSession] = useState<PlayerSession | null>(null);
-  const [booting, setBooting] = useState(resumeTarget !== null);
+  const [booting, setBooting] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [huntPicks, setHuntPicks] = useState<string[]>([]);
@@ -409,24 +413,40 @@ export function PlayerPage() {
   }, []);
 
   useEffect(() => {
-    if (!resumeTarget) return undefined;
     let active = true;
-    resumeRoom(resumeTarget.code, resumeTarget.name)
-      .then((next) => {
-        if (active) setSession(next);
-      })
-      .catch((err: unknown) => {
+    const preset = queryCode(params);
+    const saved = readPlayerSession();
+    const roomCode = preset || saved?.code || "";
+    if (!roomCode) {
+      setBooting(false);
+      return undefined;
+    }
+    (async () => {
+      try {
+        const resumed = await resumeIfRegistered(roomCode);
         if (!active) return;
-        sessionStorage.removeItem("party.player");
+        if (resumed) {
+          setSession(resumed);
+          setCode(resumed.code);
+          setName(resumed.name);
+          return;
+        }
+        if (saved && saved.code === roomCode) {
+          const next = await resumeRoom(saved.code, saved.name);
+          if (active) setSession(next);
+        }
+      } catch (err: unknown) {
+        if (!active) return;
+        clearPlayerSession();
         setError(describeError(err));
-      })
-      .finally(() => {
+      } finally {
         if (active) setBooting(false);
-      });
+      }
+    })();
     return () => {
       active = false;
     };
-  }, [resumeTarget]);
+  }, [params]);
 
   async function register(nextPhoto: string | null) {
     setBusy(true);
@@ -537,6 +557,13 @@ export function PlayerPage() {
   useEffect(() => {
     if (me?.huntGuesses) setHuntPicks(Object.keys(me.huntGuesses));
   }, [me?.huntGuesses]);
+
+  useEffect(() => {
+    if (!session || !ready || !room || !uid || me) return;
+    clearPlayerSession();
+    setSession(null);
+    setError(room.phase === "lobby" ? "This dossier was removed. Register again." : "This phone is no longer in the game. Ask the host.");
+  }, [session, ready, room, uid, me]);
 
   return (
     <main className="shell player-shell">
@@ -686,6 +713,7 @@ export function PlayerPage() {
             asked={me.asked ?? {}}
             busy={busy}
             onAsk={(targetUid) => run(() => askAgent(session.code, targetUid))}
+            onCancel={() => run(() => cancelAsk(session.code))}
             onRespond={(accept) => run(() => respondToAsk(session.code, accept))}
             onAnswered={() => run(() => completeAsk(session.code))}
           />

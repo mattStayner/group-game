@@ -36,7 +36,7 @@ import {
   round2GameReady,
 } from "./game";
 import { placeholderSelfie } from "./photo";
-import { auth, configError, db } from "./firebase";
+import { auth, authPersistenceReady, configError, db } from "./firebase";
 import type {
   AgentRole,
   AgentSecret,
@@ -77,35 +77,64 @@ function database() {
 
 let userPromise: Promise<User> | null = null;
 
+function readStore(key: string): string | null {
+  try {
+    return localStorage.getItem(key) ?? sessionStorage.getItem(key);
+  } catch {
+    return sessionStorage.getItem(key);
+  }
+}
+
+function writeStore(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private mode can block localStorage; sessionStorage still helps this tab.
+  }
+  sessionStorage.setItem(key, value);
+}
+
+function clearStore(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Ignore blocked storage.
+  }
+  sessionStorage.removeItem(key);
+}
+
 export function ensureUser(): Promise<User> {
   if (userPromise) return userPromise;
   if (!auth) return Promise.reject(new Error(configError ?? "Firebase is not configured."));
   const activeAuth = auth;
-  const pending = new Promise<User>((resolve, reject) => {
-    const unsubscribe = onAuthStateChanged(
-      activeAuth,
-      (user) => {
-        if (user) {
-          unsubscribe();
-          resolve(user);
-          return;
-        }
-        signInAnonymously(activeAuth)
-          .then((credential) => {
-            unsubscribe();
-            resolve(credential.user);
-          })
-          .catch((error: unknown) => {
+  const pending = authPersistenceReady.then(
+    () =>
+      new Promise<User>((resolve, reject) => {
+        const unsubscribe = onAuthStateChanged(
+          activeAuth,
+          (user) => {
+            if (user) {
+              unsubscribe();
+              resolve(user);
+              return;
+            }
+            signInAnonymously(activeAuth)
+              .then((credential) => {
+                unsubscribe();
+                resolve(credential.user);
+              })
+              .catch((error: unknown) => {
+                unsubscribe();
+                reject(error);
+              });
+          },
+          (error) => {
             unsubscribe();
             reject(error);
-          });
-      },
-      (error) => {
-        unsubscribe();
-        reject(error);
-      },
-    );
-  });
+          },
+        );
+      }),
+  );
   userPromise = pending.then(
     (user) => user,
     (error: unknown) => {
@@ -186,7 +215,7 @@ export async function createRoom(hostUid: string): Promise<string> {
 async function resumeOrCreate(forceNew: boolean): Promise<string> {
   const user = await ensureUser();
   if (!forceNew) {
-    const existing = sessionStorage.getItem(HOST_ROOM_KEY);
+    const existing = readStore(HOST_ROOM_KEY);
     if (existing && /^[A-Z]{4}$/.test(existing) && !isBlockedCode(existing)) {
       const snap = await get(ref(database(), `rooms/${existing}`));
       const room = snap.val() as Room | null;
@@ -196,7 +225,7 @@ async function resumeOrCreate(forceNew: boolean): Promise<string> {
     }
   }
   const code = await createRoom(user.uid);
-  sessionStorage.setItem(HOST_ROOM_KEY, code);
+  writeStore(HOST_ROOM_KEY, code);
   return code;
 }
 
@@ -288,6 +317,7 @@ function mapPlayers(room: Room | null, connectedOnly: boolean): ConnectedPlayer[
       uid,
       name: player.name,
       photo: player.photo,
+      connected: Boolean(player.connected),
       joinedAt: player.joinedAt,
       asked: player.asked ?? {},
       danceMarks: player.danceMarks ?? {},
@@ -336,6 +366,10 @@ export async function joinRoom(code: string, name: string, photo?: string | null
   if (!roomSnap.exists()) throw new Error("That room code doesn't exist.");
   const room = roomSnap.val() as Room;
   if (isExpired(room.createdAt)) throw new Error("That room has expired.");
+  const existingPlayer = room.players?.[user.uid];
+  if (existingPlayer?.name && existingPlayer.photo) {
+    return resumeRoom(roomCode, existingPlayer.name);
+  }
   if (room.phase !== "lobby") throw new Error("Registration is closed.");
   const registered = registeredPlayers(room).filter((player) => player.uid !== user.uid);
   if (registered.length >= PLAYER_MAX) throw new Error("This room is full.");
@@ -343,12 +377,11 @@ export async function joinRoom(code: string, name: string, photo?: string | null
     throw new Error("That cover name is taken. Pick another.");
   }
   const playerRef = ref(database(), `rooms/${roomCode}/players/${user.uid}`);
-  const existingPlayer = room.players?.[user.uid];
   const player: PlayerRecord = {
     name: displayName,
     photo: selfie,
     connected: true,
-    joinedAt: typeof existingPlayer?.joinedAt === "number" ? existingPlayer.joinedAt : Date.now(),
+    joinedAt: Date.now(),
   };
   await set(playerRef, player);
   await ensureAgentCode(roomCode, user.uid);
@@ -356,8 +389,20 @@ export async function joinRoom(code: string, name: string, photo?: string | null
   await disconnect.cancel().catch(() => undefined);
   await disconnect.update({ connected: false });
   const session = { code: roomCode, name: displayName };
-  sessionStorage.setItem(PLAYER_KEY, JSON.stringify(session));
+  writeStore(PLAYER_KEY, JSON.stringify(session));
   return session;
+}
+
+export async function resumeIfRegistered(code: string): Promise<PlayerSession | null> {
+  const roomCode = cleanCode(code);
+  const user = await ensureUser();
+  const roomSnap = await get(ref(database(), `rooms/${roomCode}`));
+  if (!roomSnap.exists()) return null;
+  const room = roomSnap.val() as Room;
+  if (isExpired(room.createdAt)) return null;
+  const existingPlayer = room.players?.[user.uid];
+  if (!existingPlayer?.name || !existingPlayer.photo) return null;
+  return resumeRoom(roomCode, existingPlayer.name);
 }
 
 export async function resumeRoom(code: string, name: string): Promise<PlayerSession> {
@@ -378,13 +423,13 @@ export async function resumeRoom(code: string, name: string): Promise<PlayerSess
   await disconnect.cancel().catch(() => undefined);
   await disconnect.update({ connected: false });
   const session = { code: roomCode, name: existingPlayer.name || name };
-  sessionStorage.setItem(PLAYER_KEY, JSON.stringify(session));
+  writeStore(PLAYER_KEY, JSON.stringify(session));
   return session;
 }
 
 export function readPlayerSession(): PlayerSession | null {
   try {
-    const raw = sessionStorage.getItem(PLAYER_KEY);
+    const raw = readStore(PLAYER_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PlayerSession>;
     if (!parsed.code || !parsed.name || !/^[A-Z]{4}$/.test(parsed.code)) return null;
@@ -392,6 +437,10 @@ export function readPlayerSession(): PlayerSession | null {
   } catch {
     return null;
   }
+}
+
+export function clearPlayerSession(): void {
+  clearStore(PLAYER_KEY);
 }
 
 async function setPhase(code: string, phase: RoomPhase, round: number, status: Room["status"] = "live") {
@@ -620,6 +669,25 @@ export function endRoom(code: string) {
   });
 }
 
+export async function removeLobbyPlayer(code: string, uid: string) {
+  const room = await readRoom(code);
+  if (room.phase !== "lobby") throw new Error("Players can only be removed in the lobby.");
+  if (!room.players?.[uid]) throw new Error("That agent is already gone.");
+  await update(ref(database()), {
+    [`rooms/${code}/players/${uid}`]: null,
+    [`secrets/${code}/agents/${uid}`]: null,
+  });
+}
+
+export async function clearStuckHandshakes(code: string) {
+  const room = await readRoom(code);
+  if (room.phase !== "round1") throw new Error("Handshakes can only be cleared during round 1.");
+  await update(ref(database(), `rooms/${code}`), {
+    handshakes: null,
+    active: null,
+  });
+}
+
 async function readRoom(code: string): Promise<Room> {
   const snap = await get(ref(database(), `rooms/${code}`));
   const room = snap.val() as Room | null;
@@ -693,6 +761,21 @@ export async function respondToAsk(code: string, accept: boolean) {
     return;
   }
   await set(ref(database(), `rooms/${code}/handshakes/${user.uid}/status`), "accepted");
+}
+
+export async function cancelAsk(code: string) {
+  const user = await ensureUser();
+  const room = await readRoom(code);
+  if (room.phase !== "round1") throw new Error("Round 1 is over.");
+  const targetUid = Object.entries(room.handshakes ?? {}).find(([, handshake]) => handshake.from === user.uid)?.[0];
+  const handshake = targetUid ? room.handshakes?.[targetUid] : undefined;
+  if (!targetUid || !handshake) throw new Error("No question to cancel.");
+  if (handshake.status !== "pending") throw new Error("Wait until they answer, then mark it answered.");
+  await update(ref(database()), {
+    [`rooms/${code}/handshakes/${targetUid}`]: null,
+    [`rooms/${code}/active/${user.uid}`]: null,
+    [`rooms/${code}/active/${targetUid}`]: null,
+  });
 }
 
 async function writeCheck(code: string, viewerUid: string, targetUid: string, reveal: boolean) {

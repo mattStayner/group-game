@@ -111,6 +111,7 @@ export type ConnectedPlayer = {
   uid: string;
   name: string;
   photo: string;
+  connected: boolean;
   joinedAt: number;
   asked: Record<string, true>;
   danceMarks: Record<string, true>;

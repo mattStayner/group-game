@@ -15,6 +15,7 @@ import {
 } from "../lib/game";
 import {
   claimHostRoom,
+  clearStuckHandshakes,
   connectedPlayers,
   createFreshRoom,
   describeError,
@@ -26,6 +27,7 @@ import {
   markRound2IndividualWinner,
   nextPhase,
   registeredPlayers,
+  removeLobbyPlayer,
   startRound,
 } from "../lib/rooms";
 import { useRoom } from "../lib/useRoom";
@@ -70,9 +72,10 @@ function DossierGrid({ players }: { players: ConnectedPlayer[] }) {
   return (
     <ul className="dossier-grid" data-testid="player-list">
       {players.map((player) => (
-        <li key={player.uid} className="dossier">
+        <li key={player.uid} className={player.connected ? "dossier" : "dossier offline"}>
           <img src={player.photo} alt="" />
           <p title={player.name}>{player.name}</p>
+          {player.connected ? null : <span className="offline-label">Offline</span>}
         </li>
       ))}
     </ul>
@@ -412,6 +415,46 @@ export function HostPage() {
                 </button>
               ) : null}
             </div>
+
+            {phase === "round1" ? (
+              <div className="host-recover">
+                <p className="muted">If a handshake freezes both phones, clear it and let them ask again.</p>
+                <button
+                  type="button"
+                  className="secondary"
+                  data-testid="clear-handshakes"
+                  disabled={busy}
+                  onClick={() => void run(() => clearStuckHandshakes(code))}
+                >
+                  Clear stuck handshakes
+                </button>
+              </div>
+            ) : null}
+
+            {phase === "lobby" && players.length > 0 ? (
+              <div className="host-recover" data-testid="lobby-remove">
+                <p className="muted">Remove a dossier if someone registered twice or picked the wrong name.</p>
+                <ul className="host-agent-list">
+                  {players.map((player) => (
+                    <li key={player.uid}>
+                      <span>{player.name}{player.connected ? "" : " · offline"}</span>
+                      <button
+                        type="button"
+                        className="secondary"
+                        data-testid={`remove-${player.uid}`}
+                        disabled={busy}
+                        onClick={() => {
+                          if (!window.confirm(`Remove ${player.name} from the lobby?`)) return;
+                          void run(() => removeLobbyPlayer(code, player.uid));
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
 
             {phase === "round2" && room && game ? (
               <div className="host-game" data-testid="round2-controls">
