@@ -11,29 +11,47 @@ import {
 } from "firebase/database";
 import { isPlayCode, randomLetters } from "./codes";
 import {
+  DANCE_PARTNER_MAX,
+  DANCE_SELECT_PROMPT,
   NAME_MAX,
   PHASE_PROMPTS,
   PHOTO_MAX_CHARS,
   PLAYER_MAX,
+  PICTIONARY_WORDS,
+  ROUND1_TIMER_SECONDS,
   ROUND2_GAMES,
   THANK_YOU_MESSAGE,
   huntPrompt,
 } from "./content";
 import {
+  accuracyNames,
   assignRoles,
   assignTeams,
   buildResults,
   canonicalBookName,
   contacted,
+  currentPictionaryIndex,
   currentRound2Game,
+  danceMatched,
   doubleCountFor,
+  gamesAreOpen,
   handshakeTarget,
   huntPickCount,
+  idleTimer,
+  phaseTimerSeconds,
+  runningTimer,
+  timerWrite,
   pairKey,
-  photoIntelCount,
   pickHandshakeQuestion,
   pickLoyalNames,
+  pickOne,
+  placeNames,
+  pictionaryRoundCount,
   round2GameReady,
+  round2WinnersMarked,
+  teamIdsOf,
+  teamMemberIds,
+  timerRemainingMs,
 } from "./game";
 import { placeholderSelfie } from "./photo";
 import { auth, authPersistenceReady, configError, db } from "./firebase";
@@ -494,7 +512,8 @@ export async function startRound(code: string) {
     [`rooms/${code}/active`]: null,
     [`rooms/${code}/gameIndex`]: 0,
     [`rooms/${code}/round2`]: null,
-    [`rooms/${code}/photoPlaces`]: null,
+    [`rooms/${code}/timer`]: timerWrite(runningTimer(ROUND1_TIMER_SECONDS)),
+    [`rooms/${code}/danceDone`]: null,
     [`rooms/${code}/huntOpen`]: null,
   };
   for (const player of players) {
@@ -502,6 +521,7 @@ export async function startRound(code: string) {
     updates[`secrets/${code}/agents/${player.uid}/checks`] = null;
     updates[`secrets/${code}/agents/${player.uid}/loyals`] = null;
     updates[`secrets/${code}/agents/${player.uid}/pendingIntel`] = null;
+    updates[`secrets/${code}/agents/${player.uid}/drawWord`] = null;
   }
   await update(ref(database()), updates);
 }
@@ -535,104 +555,284 @@ async function grantLoyalIntel(code: string, recipientUids: string[], count: num
   if (Object.keys(updates).length > 0) await update(ref(database()), updates);
 }
 
-export async function markRound2GroupWinner(code: string, teamId: string) {
-  const room = await readRoom(code);
-  if (room.phase !== "round2") throw new Error("Round 2 is over.");
-  const game = currentRound2Game(room);
-  if (!game || game.winnerType !== "group") throw new Error("This game needs a winner from each group.");
-  if (!room.teams?.[teamId]) throw new Error("Unknown group.");
-  if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
-  await update(ref(database(), `rooms/${code}/round2/${game.id}`), { winnerTeam: teamId });
+function requireOpenGames(room: Room) {
+  if (!gamesAreOpen(room)) throw new Error("The group games are over.");
 }
 
-export async function markRound2IndividualWinner(code: string, teamId: string, winnerUid: string) {
+function requirePhaseTimer(room: Room): number {
+  const seconds = phaseTimerSeconds(room);
+  if (!seconds) throw new Error("This phase has no timer.");
+  return seconds;
+}
+
+async function clearDrawWords(code: string, room: Room) {
+  const updates: Record<string, unknown> = {};
+  for (const player of registeredPlayers(room)) {
+    updates[`secrets/${code}/agents/${player.uid}/drawWord`] = null;
+  }
+  if (Object.keys(updates).length > 0) await update(ref(database()), updates);
+}
+
+async function dealPictionary(code: string, room: Room, gameId: string, roundIndex: number) {
+  const result = room.round2?.[gameId] ?? {};
+  const used = { ...(result.pictionaryUsedWords ?? {}) };
+  const unusedWords = PICTIONARY_WORDS.filter((word) => !used[word]);
+  const word = pickOne(unusedWords.length > 0 ? unusedWords : [...PICTIONARY_WORDS]);
+  if (!word) throw new Error("No pictionary words are available.");
+  used[word] = true;
+  const drawn = { ...(result.pictionaryDrawn ?? {}) };
+  const drawers: Record<string, string> = {};
+  const updates: Record<string, unknown> = {
+    [`rooms/${code}/round2/${gameId}/pictionaryIndex`]: roundIndex,
+    [`rooms/${code}/round2/${gameId}/pictionaryUsedWords`]: used,
+    [`rooms/${code}/round2/${gameId}/pictionaryWinner`]: null,
+    [`rooms/${code}/round2/${gameId}/pictionaryRoundGranted`]: null,
+    [`rooms/${code}/timer`]: timerWrite(idleTimer(30)),
+  };
+  for (const player of registeredPlayers(room)) {
+    updates[`secrets/${code}/agents/${player.uid}/drawWord`] = null;
+  }
+  for (const teamId of teamIdsOf(room)) {
+    const members = teamMemberIds(room.teams, teamId);
+    const fresh = members.filter((uid) => !drawn[uid]);
+    const drawer = pickOne(fresh.length > 0 ? fresh : members);
+    if (!drawer) continue;
+    drawers[teamId] = drawer;
+    drawn[drawer] = true;
+    updates[`secrets/${code}/agents/${drawer}/drawWord`] = word;
+  }
+  updates[`rooms/${code}/round2/${gameId}/pictionaryDrawers`] = drawers;
+  updates[`rooms/${code}/round2/${gameId}/pictionaryDrawn`] = drawn;
+  await update(ref(database()), updates);
+}
+
+async function prepareGame(code: string, room: Room, gameIndex: number) {
+  const game = ROUND2_GAMES[gameIndex];
+  if (!game) throw new Error("That game is missing.");
+  const updates: Record<string, unknown> = {
+    [`rooms/${code}/status`]: "live",
+    [`rooms/${code}/phase`]: "round3",
+    [`rooms/${code}/round`]: 3,
+    [`rooms/${code}/gameIndex`]: gameIndex,
+    [`rooms/${code}/prompt`]: game.title,
+    [`rooms/${code}/timer`]: game.timerSeconds ? timerWrite(idleTimer(game.timerSeconds)) : null,
+    [`rooms/${code}/danceDone`]: null,
+    [`rooms/${code}/huntOpen`]: null,
+  };
+  await update(ref(database()), updates);
+  if (game.scoring === "pictionary") {
+    const fresh = await readRoom(code);
+    await dealPictionary(code, fresh, game.id, 0);
+  } else {
+    await clearDrawWords(code, room);
+  }
+}
+
+export async function markRound2Misses(code: string, teamId: string, misses: number) {
   const room = await readRoom(code);
-  if (room.phase !== "round2") throw new Error("Round 2 is over.");
+  requireOpenGames(room);
   const game = currentRound2Game(room);
-  if (!game || game.winnerType !== "individual") throw new Error("This game needs one winning group.");
-  if (!room.teams?.[teamId]?.[winnerUid]) throw new Error("That player is not in the group.");
+  if (!game || game.scoring !== "accuracy") throw new Error("This game scores picture misses.");
+  if (!room.teams?.[teamId]) throw new Error("Unknown group.");
   if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
-  await set(ref(database(), `rooms/${code}/round2/${game.id}/winners/${teamId}`), winnerUid);
+  const cleaned = Math.max(0, Math.min(20, Math.floor(misses)));
+  await set(ref(database(), `rooms/${code}/round2/${game.id}/misses/${teamId}`), cleaned);
+}
+
+export async function markRound2NextPlace(code: string, teamId: string) {
+  const room = await readRoom(code);
+  requireOpenGames(room);
+  const game = currentRound2Game(room);
+  if (!game || game.scoring !== "places") throw new Error("This game scores finish order.");
+  if (!room.teams?.[teamId]) throw new Error("Unknown group.");
+  if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
+  const places = { ...(room.round2?.[game.id]?.places ?? {}) };
+  if (places[teamId]) throw new Error("That group already finished.");
+  const nextPlace = Object.keys(places).length + 1;
+  await set(ref(database(), `rooms/${code}/round2/${game.id}/places/${teamId}`), nextPlace);
+}
+
+export async function clearRound2Places(code: string) {
+  const room = await readRoom(code);
+  requireOpenGames(room);
+  const game = currentRound2Game(room);
+  if (!game || game.scoring !== "places") throw new Error("This game scores finish order.");
+  if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
+  await set(ref(database(), `rooms/${code}/round2/${game.id}/places`), null);
+}
+
+export async function toggleRound2WinnerTeam(code: string, teamId: string) {
+  const room = await readRoom(code);
+  requireOpenGames(room);
+  const game = currentRound2Game(room);
+  if (!game || game.scoring !== "winners") throw new Error("This game needs winning groups.");
+  if (!room.teams?.[teamId]) throw new Error("Unknown group.");
+  if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
+  const current = room.round2?.[game.id]?.winnerTeams?.[teamId];
+  await set(ref(database(), `rooms/${code}/round2/${game.id}/winnerTeams/${teamId}`), current ? null : true);
+}
+
+export async function markPictionaryWinner(code: string, winner: string) {
+  const room = await readRoom(code);
+  requireOpenGames(room);
+  const game = currentRound2Game(room);
+  if (!game || game.scoring !== "pictionary") throw new Error("This is not pictionary.");
+  if (winner !== "none" && !room.teams?.[winner]) throw new Error("Unknown group.");
+  if (room.round2?.[game.id]?.granted || room.round2?.[game.id]?.pictionaryRoundGranted) {
+    throw new Error("Intel for this drawing is already out.");
+  }
+  await set(ref(database(), `rooms/${code}/round2/${game.id}/pictionaryWinner`), winner);
 }
 
 export async function grantRound2Intel(code: string) {
   const room = await readRoom(code);
-  if (room.phase !== "round2") throw new Error("Round 2 is over.");
+  requireOpenGames(room);
   const game = currentRound2Game(room);
   if (!game) return;
   const result = room.round2?.[game.id];
   if (result?.granted) return;
-  if (game.winnerType === "group") {
-    if (!result?.winnerTeam) throw new Error("Mark the winning group first.");
-    await grantLoyalIntel(code, Object.keys(room.teams?.[result.winnerTeam] ?? {}), 1);
-  } else {
-    const teamIds = Object.keys(room.teams ?? {});
-    const winners = teamIds.map((teamId) => result?.winners?.[teamId]).filter((uid): uid is string => Boolean(uid));
-    if (winners.length !== teamIds.length) throw new Error("Mark a winner from every group first.");
-    await grantLoyalIntel(code, winners, 1);
+  if (!round2WinnersMarked(room, game)) throw new Error("Mark the results first.");
+  const teamIds = teamIdsOf(room);
+  if (game.scoring === "accuracy") {
+    for (const teamId of teamIds) {
+      const count = accuracyNames(result?.misses?.[teamId] ?? 0);
+      if (count > 0) await grantLoyalIntel(code, teamMemberIds(room.teams, teamId), count);
+    }
+    await set(ref(database(), `rooms/${code}/round2/${game.id}/granted`), true);
+    return;
   }
-  await set(ref(database(), `rooms/${code}/round2/${game.id}/granted`), true);
+  if (game.scoring === "places") {
+    for (const teamId of teamIds) {
+      const count = placeNames(result?.places?.[teamId] ?? 99);
+      if (count > 0) await grantLoyalIntel(code, teamMemberIds(room.teams, teamId), count);
+    }
+    await set(ref(database(), `rooms/${code}/round2/${game.id}/granted`), true);
+    return;
+  }
+  if (game.scoring === "winners") {
+    const winners = teamIds.filter((teamId) => result?.winnerTeams?.[teamId]);
+    if (winners.length === 0) throw new Error("Mark the winning group first.");
+    for (const teamId of winners) {
+      await grantLoyalIntel(code, teamMemberIds(room.teams, teamId), 6);
+    }
+    await set(ref(database(), `rooms/${code}/round2/${game.id}/granted`), true);
+    return;
+  }
+  if (result?.pictionaryRoundGranted) return;
+  const winner = result?.pictionaryWinner;
+  if (!winner) throw new Error("Mark who guessed first, or nobody.");
+  if (winner !== "none") {
+    await grantLoyalIntel(code, teamMemberIds(room.teams, winner), 2);
+  }
+  const roundIndex = currentPictionaryIndex(room, game);
+  const lastRound = roundIndex >= pictionaryRoundCount(game) - 1;
+  const updates: Record<string, unknown> = {
+    [`rooms/${code}/round2/${game.id}/pictionaryRoundGranted`]: true,
+  };
+  if (lastRound) updates[`rooms/${code}/round2/${game.id}/granted`] = true;
+  for (const player of registeredPlayers(room)) {
+    updates[`secrets/${code}/agents/${player.uid}/drawWord`] = null;
+  }
+  await update(ref(database()), updates);
 }
 
-export async function markPhotoPlace(code: string, teamId: string, place: 1 | 2 | 3) {
+export async function nextPictionaryRound(code: string) {
   const room = await readRoom(code);
-  if (room.phase !== "round3") throw new Error("Photo order is not open.");
-  if (room.huntOpen) throw new Error("Photo intel is already out.");
-  if (!room.teams?.[teamId]) throw new Error("Unknown group.");
-  const taken = Object.entries(room.photoPlaces ?? {}).find(([id, value]) => value === place && id !== teamId);
-  if (taken) throw new Error("That place is already marked.");
-  await set(ref(database(), `rooms/${code}/photoPlaces/${teamId}`), place);
+  requireOpenGames(room);
+  const game = currentRound2Game(room);
+  if (!game || game.scoring !== "pictionary") throw new Error("This is not pictionary.");
+  const result = room.round2?.[game.id];
+  if (!result?.pictionaryRoundGranted) throw new Error("Send names for this drawing first.");
+  const nextIndex = currentPictionaryIndex(room, game) + 1;
+  if (nextIndex >= pictionaryRoundCount(game)) throw new Error("Pictionary is finished.");
+  await dealPictionary(code, room, game.id, nextIndex);
 }
 
-export async function grantPhotoIntel(code: string) {
+export async function startGameTimer(code: string) {
   const room = await readRoom(code);
-  if (room.phase !== "round3") throw new Error("Photo order is not open.");
-  if (room.huntOpen) return;
-  const places = room.photoPlaces ?? {};
-  const teamIds = Object.keys(room.teams ?? {});
-  const needed = Math.min(3, teamIds.length);
-  const marked = teamIds.filter((teamId) => places[teamId]);
-  if (marked.length < needed) throw new Error("Mark the finishing groups first.");
-  for (const teamId of marked) {
-    const count = photoIntelCount(places[teamId]);
-    if (count > 0) await grantLoyalIntel(code, Object.keys(room.teams?.[teamId] ?? {}), count);
-  }
-  await update(ref(database(), `rooms/${code}`), {
-    huntOpen: true,
-    prompt: room.doubleCount === 1 ? "Name the double agent" : `Name the ${room.doubleCount ?? ""} double agents`.trim(),
+  const seconds = requirePhaseTimer(room);
+  const current = room.timer ?? idleTimer(seconds);
+  const remaining = timerRemainingMs(current);
+  if (remaining <= 0) throw new Error("Reset the timer first.");
+  await set(ref(database(), `rooms/${code}/timer`), {
+    durationMs: current.durationMs || seconds * 1000,
+    remainingMs: remaining,
+    running: true,
+    startedAt: Date.now(),
+    ended: false,
   });
+}
+
+export async function pauseGameTimer(code: string) {
+  const room = await readRoom(code);
+  requirePhaseTimer(room);
+  if (!room.timer) return;
+  await set(ref(database(), `rooms/${code}/timer`), {
+    durationMs: room.timer.durationMs,
+    remainingMs: timerRemainingMs(room.timer),
+    running: false,
+    ended: Boolean(room.timer.ended),
+  });
+}
+
+export async function resetGameTimer(code: string) {
+  const room = await readRoom(code);
+  const seconds = requirePhaseTimer(room);
+  await set(ref(database(), `rooms/${code}/timer`), timerWrite(idleTimer(seconds)));
+}
+
+export async function endGameTimer(code: string) {
+  const room = await readRoom(code);
+  if (!phaseTimerSeconds(room) || !room.timer) return;
+  if (timerRemainingMs(room.timer) > 0 && room.timer.running) return;
+  await set(ref(database(), `rooms/${code}/timer`), {
+    durationMs: room.timer.durationMs,
+    remainingMs: 0,
+    running: false,
+    ended: true,
+  });
+}
+
+function huntNamePrompt(doubleCount: number | undefined): string {
+  return doubleCount === 1 ? "Name the double agent" : `Name the ${doubleCount ?? ""} double agents`.trim();
 }
 
 export async function nextPhase(code: string, room: Room) {
   const phase = room.phase;
   const players = registeredPlayers(room);
   if (phase === "round1") {
-    const first = ROUND2_GAMES[0];
+    await set(ref(database(), `rooms/${code}/timer`), null);
     return update(ref(database(), `rooms/${code}`), {
       status: "live",
       phase: "round2",
       round: 2,
-      gameIndex: 0,
-      prompt: first ? first.title : PHASE_PROMPTS.round2,
+      prompt: PHASE_PROMPTS.round2,
+      danceDone: null,
     });
   }
   if (phase === "round2") {
-    const game = currentRound2Game(room);
-    if (game && !round2GameReady(room, game)) {
-      throw new Error("Mark the winners and send intel before Next.");
-    }
-    const nextIndex = (room.gameIndex ?? 0) + 1;
-    if (game && nextIndex < ROUND2_GAMES.length) {
+    if (!room.danceDone) throw new Error("Tap Dance done when the song ends.");
+    await prepareGame(code, room, 0);
+    return;
+  }
+  if (phase === "round3") {
+    if (!room.huntOpen) {
+      const game = currentRound2Game(room);
+      if (game && !round2GameReady(room, game)) {
+        throw new Error("Mark the winners and send intel before Next.");
+      }
+      const nextIndex = (room.gameIndex ?? 0) + 1;
+      if (game && nextIndex < ROUND2_GAMES.length) {
+        await prepareGame(code, room, nextIndex);
+        return;
+      }
+      await clearDrawWords(code, room);
       return update(ref(database(), `rooms/${code}`), {
-        gameIndex: nextIndex,
-        prompt: ROUND2_GAMES[nextIndex].title,
+        huntOpen: true,
+        prompt: huntNamePrompt(room.doubleCount),
+        timer: null,
       });
     }
-    return setPhase(code, "dance", 2);
-  }
-  if (phase === "dance") return setPhase(code, "round3", 3);
-  if (phase === "round3") {
-    if (!room.huntOpen) throw new Error("Send photo intel before the hunt.");
     const doubles = await loadDoubles(code, players);
     return update(ref(database(), `rooms/${code}`), {
       status: "live",
@@ -681,7 +881,7 @@ export async function removeLobbyPlayer(code: string, uid: string) {
 
 export async function clearStuckHandshakes(code: string) {
   const room = await readRoom(code);
-  if (room.phase !== "round1") throw new Error("Handshakes can only be cleared during round 1.");
+  if (room.phase !== "round1") throw new Error("Conversations can only be cleared during round 1.");
   await update(ref(database(), `rooms/${code}`), {
     handshakes: null,
     active: null,
@@ -778,6 +978,19 @@ export async function cancelAsk(code: string) {
   });
 }
 
+export async function leaveAsk(code: string) {
+  const user = await ensureUser();
+  const room = await readRoom(code);
+  if (room.phase !== "round1") throw new Error("Round 1 is over.");
+  const handshake = room.handshakes?.[user.uid];
+  if (!handshake || handshake.status !== "accepted") throw new Error("No conversation to leave.");
+  await update(ref(database()), {
+    [`rooms/${code}/handshakes/${user.uid}`]: null,
+    [`rooms/${code}/active/${user.uid}`]: null,
+    [`rooms/${code}/active/${handshake.from}`]: null,
+  });
+}
+
 async function writeCheck(code: string, viewerUid: string, targetUid: string, reveal: boolean) {
   await set(ref(database(), `proofs/${code}/seen/${viewerUid}/${targetUid}`), true);
   const role = await readRole(code, targetUid);
@@ -797,7 +1010,7 @@ async function writeCheck(code: string, viewerUid: string, targetUid: string, re
 export async function recordContactIntel(code: string, targetUid: string) {
   const user = await ensureUser();
   const room = await readRoom(code);
-  if (!contacted(room, user.uid, targetUid)) throw new Error("Finish the handshake first.");
+  if (!contacted(room, user.uid, targetUid)) throw new Error("Finish the conversation first.");
   const secret = await readSecret(code, user.uid);
   if (secret?.checks?.[targetUid]) return;
   await writeCheck(code, user.uid, targetUid, true);
@@ -821,23 +1034,49 @@ export async function completeAsk(code: string) {
   await recordContactIntel(code, targetUid);
 }
 
+export async function markDanceDone(code: string) {
+  const room = await readRoom(code);
+  if (room.phase !== "round2") throw new Error("The dance is over.");
+  if (room.danceDone) return;
+  await update(ref(database(), `rooms/${code}`), {
+    danceDone: true,
+    prompt: DANCE_SELECT_PROMPT,
+  });
+}
+
 export async function submitDanceMarks(code: string, targetUids: string[]) {
   const user = await ensureUser();
   const room = await readRoom(code);
-  if (room.phase !== "dance") throw new Error("The dance is over.");
+  if (room.phase !== "round2") throw new Error("The dance is over.");
+  if (!room.danceDone) throw new Error("Wait until the dance is done.");
   const unique = [...new Set(targetUids)].filter((uid) => uid !== user.uid && room.players?.[uid]);
+  if (unique.length > DANCE_PARTNER_MAX) {
+    throw new Error(`Mark up to ${DANCE_PARTNER_MAX} dance partners.`);
+  }
   const marks: Record<string, true> = {};
   for (const uid of unique) marks[uid] = true;
-  await set(ref(database(), `rooms/${code}/players/${user.uid}/danceMarks`), marks);
-  const revealed: Record<string, AgentRole> = {};
-  for (const targetUid of unique) {
+  await set(ref(database(), `rooms/${code}/players/${user.uid}/danceMarks`), unique.length > 0 ? marks : null);
+  await recordDanceIntel(code);
+}
+
+export async function recordDanceIntel(code: string) {
+  const user = await ensureUser();
+  const room = await readRoom(code);
+  if (room.phase !== "round2") throw new Error("The dance is over.");
+  if (!room.danceDone) throw new Error("Wait until the dance is done.");
+  const marks = room.players?.[user.uid]?.danceMarks ?? {};
+  const secret = await readSecret(code, user.uid);
+  const matched: Record<string, true> = {};
+  for (const targetUid of Object.keys(marks)) {
+    if (!danceMatched(room, user.uid, targetUid)) continue;
+    if (secret?.checks?.[targetUid]) continue;
     await writeCheck(code, user.uid, targetUid, false);
-    revealed[targetUid] = await readRole(code, targetUid);
+    matched[targetUid] = true;
   }
-  if (unique.length === 0) return;
+  if (Object.keys(matched).length === 0) return;
   await set(ref(database(), `secrets/${code}/agents/${user.uid}/pendingIntel`), {
     kind: "check",
-    names: marks,
+    names: matched,
   } satisfies IntelReveal);
 }
 
@@ -855,7 +1094,7 @@ export async function submitHuntGuesses(code: string, targetUids: string[], play
   const user = await ensureUser();
   if (unique.includes(user.uid)) throw new Error("You cannot pick yourself.");
   const room = await readRoom(code);
-  if (room.phase !== "round3" || !room.huntOpen) throw new Error("Wait until photo intel is out.");
+  if (room.phase !== "round3" || !room.huntOpen) throw new Error("Wait until the hunt opens.");
   const guesses: Record<string, true> = {};
   for (const uid of unique) guesses[uid] = true;
   await set(ref(database(), `rooms/${code}/players/${user.uid}/huntGuesses`), guesses);

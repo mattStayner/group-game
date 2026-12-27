@@ -1,4 +1,4 @@
-import { useId, type CSSProperties } from "react";
+import { useId } from "react";
 
 export type DollTone = "crimson" | "ink" | "gold" | "malachite";
 
@@ -66,14 +66,16 @@ function DollPaint({ id }: { id: string }) {
   );
 }
 
-/** A nesting doll. With `photo` it opens to reveal that person; otherwise a smaller doll sits inside. */
+/** A nesting doll. With `photo` it opens to reveal that person; `shell` leaves it empty for DollNest to fill; otherwise a smaller doll sits inside. */
 export function Matryoshka({
   tone = "crimson",
   photo,
+  shell = false,
   className = "",
 }: {
   tone?: DollTone;
   photo?: string;
+  shell?: boolean;
   className?: string;
 }) {
   const id = `doll${useId().replace(/\W/g, "")}`;
@@ -111,7 +113,7 @@ export function Matryoshka({
         </g>
       </defs>
 
-      <ellipse cx="100" cy="166" rx="74" ry="9" fill="#0b0d0f" stroke="#e0b35a" strokeWidth="1.5" />
+      {shell ? null : <ellipse cx="100" cy="166" rx="74" ry="9" fill="#0b0d0f" stroke="#e0b35a" strokeWidth="1.5" />}
       {photo ? (
         <g className="doll-photo">
           <image
@@ -125,7 +127,7 @@ export function Matryoshka({
           />
           <circle cx="100" cy="110" r="46" fill="none" stroke="#e0b35a" strokeWidth="3" />
         </g>
-      ) : (
+      ) : shell ? null : (
         <use href={`#${id}-paint`} transform="translate(100 164) scale(0.6) translate(-100 -110)" />
       )}
       <use href={`#${id}-paint`} clipPath={`url(#${id}-bottom)`} />
@@ -136,36 +138,5 @@ export function Matryoshka({
         </g>
       </g>
     </svg>
-  );
-}
-
-const NEST: { tone: DollTone; size: number }[] = [
-  { tone: "crimson", size: 34 },
-  { tone: "ink", size: 26 },
-  { tone: "malachite", size: 19.5 },
-  { tone: "gold", size: 14.5 },
-  { tone: "crimson", size: 10.5 },
-];
-
-/** The set unpacks out of the largest doll, then stands in a row. */
-export function DollNest({ dancing = false, className = "" }: { dancing?: boolean; className?: string }) {
-  let edge = 0;
-  const dolls = NEST.map((doll, index) => {
-    const center = edge + doll.size / 2;
-    edge += doll.size;
-    return { ...doll, index, from: ((NEST[0].size / 2 - center) / doll.size) * 100 };
-  });
-  return (
-    <div className={`doll-nest ${dancing ? "dancing" : ""} ${className}`} aria-hidden="true">
-      {dolls.map((doll) => (
-        <span
-          key={doll.index}
-          className="doll-slot"
-          style={{ "--size": `${doll.size}%`, "--from": `${doll.from}%`, "--i": doll.index } as CSSProperties}
-        >
-          <Matryoshka tone={doll.tone} />
-        </span>
-      ))}
-    </div>
   );
 }

@@ -4,7 +4,6 @@ export type RoomPhase =
   | "lobby"
   | "round1"
   | "round2"
-  | "dance"
   | "round3"
   | "reveal"
   | "vote"
@@ -71,19 +70,36 @@ export type RoomReveal = {
   doubles: Record<string, true>;
 };
 
-export type Round2WinnerType = "group" | "individual";
+export type Round2Scoring = "accuracy" | "places" | "pictionary" | "winners";
 
 export type Round2Game = {
   id: string;
   title: string;
   rules: string;
-  winnerType: Round2WinnerType;
+  scoring: Round2Scoring;
+  timerSeconds?: number;
+  pictionaryRounds?: number;
 };
 
 export type Round2Result = {
-  winnerTeam?: string;
-  winners?: Record<string, string>;
   granted?: true;
+  misses?: Record<string, number>;
+  places?: Record<string, number>;
+  winnerTeams?: Record<string, true>;
+  pictionaryIndex?: number;
+  pictionaryDrawers?: Record<string, string>;
+  pictionaryDrawn?: Record<string, true>;
+  pictionaryUsedWords?: Record<string, true>;
+  pictionaryWinner?: string;
+  pictionaryRoundGranted?: true;
+};
+
+export type RoomTimer = {
+  durationMs: number;
+  remainingMs: number;
+  running: boolean;
+  startedAt: number | null;
+  ended?: boolean;
 };
 
 export type Room = {
@@ -100,7 +116,8 @@ export type Room = {
   active?: Record<string, string>;
   gameIndex?: number;
   round2?: Record<string, Round2Result>;
-  photoPlaces?: Record<string, 1 | 2 | 3>;
+  timer?: RoomTimer | null;
+  danceDone?: boolean;
   huntOpen?: boolean;
   reveal?: RoomReveal;
   results?: RoomResults;
@@ -125,6 +142,7 @@ export type AgentSecret = {
   checks?: Record<string, AgentRole>;
   loyals?: Record<string, true>;
   pendingIntel?: IntelReveal;
+  drawWord?: string;
 };
 
 export type StationSecrets = Record<string, string>;

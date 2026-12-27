@@ -7,6 +7,8 @@ export const THANK_YOU_MESSAGE =
 
 export const PLAYER_MAX = 44;
 export const GROUP_COUNT = 6;
+export const DANCE_PARTNER_MAX = 5;
+export const ROUND1_TIMER_SECONDS = 600;
 export const NAME_MAX = 24;
 export const PHOTO_MAX_CHARS = 50000;
 
@@ -57,18 +59,75 @@ export const BOOK_NAMES = [
   "Winter Palace",
 ] as const;
 
+export const PICTIONARY_ROUNDS = 6;
+export const PICTIONARY_WORDS = [
+  "apple",
+  "bicycle",
+  "cat",
+  "house",
+  "tree",
+  "guitar",
+  "umbrella",
+  "pizza",
+  "snowman",
+  "rocket",
+  "camera",
+  "key",
+  "fish",
+  "hat",
+  "car",
+  "star",
+  "flower",
+  "book",
+  "clock",
+  "glasses",
+  "boat",
+  "cake",
+  "dog",
+  "sun",
+  "moon",
+  "bridge",
+  "ladder",
+  "candle",
+  "balloon",
+  "spider",
+] as const;
+
 export const ROUND2_GAMES: Round2Game[] = [
   {
-    id: "g1",
-    title: "Placeholder group game",
-    rules: "Play the group challenge. Host marks the winning group. Replace this when the real games are ready.",
-    winnerType: "group",
+    id: "pictures",
+    title: "Picture order",
+    rules: "Put Matt's pictures in order. You have 2 minutes. All right gets 6 names. Each miss drops one name.",
+    scoring: "accuracy",
+    timerSeconds: 120,
   },
   {
-    id: "g2",
-    title: "Placeholder individual game",
-    rules: "Each group sends a player. Host marks one winner from each group. Replace this when the real games are ready.",
-    winnerType: "individual",
+    id: "dice",
+    title: "Dice roll relay",
+    rules: "Each player rolls 5 dice until they all match, then passes to the next player. First group done gets 6 names, then 5, then 4, and so on.",
+    scoring: "places",
+  },
+  {
+    id: "pictionary",
+    title: "Pictionary with lights",
+    rules: "One player from each group draws the secret object with a spy pen. After 30 seconds, use your lights and guess. The first group to guess gets 2 names.",
+    scoring: "pictionary",
+    timerSeconds: 30,
+    pictionaryRounds: PICTIONARY_ROUNDS,
+  },
+  {
+    id: "tower",
+    title: "Tallest tower",
+    rules: "Build a tower of cups on someone's back. You have 2 minutes. The tallest tower gets 6 names. Ties share.",
+    scoring: "winners",
+    timerSeconds: 120,
+  },
+  {
+    id: "candy",
+    title: "Candycane drop",
+    rules: "Two players drop a candycane into a bottle. You have 2 minutes. The most drops gets 6 names. Ties share.",
+    scoring: "winners",
+    timerSeconds: 120,
   },
 ];
 
@@ -123,10 +182,9 @@ export const ICEBREAKERS = [
 
 export const PHASE_PROMPTS: Record<string, string> = {
   lobby: "Pick a book name and take a selfie",
-  round1: "Handshake, then mark your book",
-  round2: "Minute to Win It. Winners get a loyal name",
-  dance: "Sasha break! Dance, then mark who you danced with",
-  round3: "Put the photos in order, then name the double agents",
+  round1: "Pick a spy to talk to.",
+  round2: "Sasha dance",
+  round3: "Group games. Winners get loyal names",
   reveal: THANK_YOU_MESSAGE,
   vote: "Vote on your phone. You cannot vote for yourself",
   awards: "Awards time",
@@ -134,7 +192,21 @@ export const PHASE_PROMPTS: Record<string, string> = {
 };
 
 export function huntPrompt(doubleCount: number): string {
-  return doubleCount === 1
-    ? "There is 1 double agent. Handshake, then mark your book"
-    : `There are ${doubleCount} double agents. Handshake, then mark your book`;
+  return round1HostBrief(doubleCount);
+}
+
+export function round1HostBrief(doubleCount: number): string {
+  const agents =
+    doubleCount === 1 ? "the double agent" : `one of the ${doubleCount} double agents`;
+  return `Talk to other spies. After each conversation, you find out whether that person is ${agents}, and whether they are on your team. Mark it in your book.`;
+}
+
+export const DANCE_SELECT_PROMPT = "Select the spies you danced with";
+
+export function round2HostDanceBrief(): string {
+  return "Play the Sasha track. Dance with other spies. For each person you dance with, you find out if they are a spy.";
+}
+
+export function round2SelectBrief(): string {
+  return `Everyone marks the spies they danced with on their phone. Up to ${DANCE_PARTNER_MAX} partners.`;
 }

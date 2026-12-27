@@ -85,7 +85,7 @@ try {
       status: "live",
       phase: "round1",
       round: 1,
-      prompt: "There is 1 double agent. Handshake, then mark your book",
+      prompt: "Talk to other spies. After each conversation, you find out whether that person is the double agent, and whether they are on your team. Mark it in your book.",
       doubleCount: 1,
     })),
   );
@@ -197,6 +197,11 @@ try {
     })),
   );
 
+  await step("askee can leave an accepted conversation", async () => {
+    await assertSucceeds(set(ref(otherDb, `rooms/ABCD/handshakes/${PLAYER_TWO}`), null));
+    await assertSucceeds(set(ref(otherDb, `rooms/ABCD/active/${PLAYER_TWO}`), null));
+    await assertSucceeds(set(ref(otherDb, `rooms/ABCD/active/${PLAYER_ONE}`), null));
+  });
   await step("asker can cancel a pending handshake", async () => {
     await assertSucceeds(set(ref(hostDb, "rooms/ABCD/active"), null));
     await assertSucceeds(set(ref(hostDb, "rooms/ABCD/handshakes"), null));
@@ -225,40 +230,36 @@ try {
     }
   });
 
-  await step("host moves to minute to win it", () =>
+  await step("host moves to the Sasha dance", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
       status: "live",
       phase: "round2",
       round: 2,
-      prompt: "Placeholder group game",
-      gameIndex: 0,
+      prompt: "Sasha dance",
     })),
   );
-  await step("host marks a group winner", () =>
-    assertSucceeds(update(ref(hostDb, "rooms/ABCD/round2/g1"), { winnerTeam: "t1" })),
+  await step("player cannot mark a dance partner before the dance is done", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/danceMarks/${PLAYER_TWO}`), true)),
   );
-  await step("host grants loyal intel", () =>
-    assertSucceeds(set(ref(hostDb, `secrets/ABCD/agents/${PLAYER_ONE}/loyals/${PLAYER_TWO}`), true)),
+  await step("player cannot mark the dance done", () =>
+    assertFails(set(ref(playerDb, "rooms/ABCD/danceDone"), true)),
   );
-  await step("player cannot grant themselves loyal intel", () =>
-    assertFails(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_ONE}/loyals/${PLAYER_TWO}`), true)),
-  );
-  await step("player cannot rewrite their own role", () =>
-    assertFails(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_ONE}/role`), "double")),
-  );
-
-  await step("host moves to the dance", () =>
+  await step("host marks the dance done", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
-      status: "live",
-      phase: "dance",
-      round: 2,
-      prompt: "Sasha break! Dance, then mark who you danced with",
+      danceDone: true,
+      prompt: "Select the spies you danced with",
     })),
   );
   await step("player marks a dance partner", () =>
     assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/danceMarks/${PLAYER_TWO}`), true)),
   );
-  await step("player can mark a dance partner as seen", () =>
+  await step("player cannot mark a dance partner as seen before they match", () =>
+    assertFails(set(ref(playerDb, `proofs/ABCD/seen/${PLAYER_ONE}/${PLAYER_TWO}`), true)),
+  );
+  await step("partner marks the first player back", () =>
+    assertSucceeds(set(ref(otherDb, `rooms/ABCD/players/${PLAYER_TWO}/danceMarks/${PLAYER_ONE}`), true)),
+  );
+  await step("player can mark a matched dance partner as seen", () =>
     assertSucceeds(set(ref(playerDb, `proofs/ABCD/seen/${PLAYER_ONE}/${PLAYER_TWO}`), true)),
   );
 
@@ -268,12 +269,44 @@ try {
       status: "live",
       phase: "round3",
       round: 3,
-      prompt: "Put the photos in order, then name the double agents",
+      prompt: "Picture order",
+      gameIndex: 0,
     });
     await seen;
   });
-  await step("host marks photo places", () =>
-    assertSucceeds(set(ref(hostDb, "rooms/ABCD/photoPlaces/t1"), 1)),
+  await step("host marks picture misses", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD/round2/pictures"), { misses: { t1: 1 } })),
+  );
+  await step("host starts a bomb timer", () =>
+    assertSucceeds(set(ref(hostDb, "rooms/ABCD/timer"), {
+      durationMs: 120000,
+      remainingMs: 120000,
+      running: true,
+      startedAt: Date.now(),
+      ended: false,
+    })),
+  );
+  await step("player cannot write the timer", () =>
+    assertFails(set(ref(playerDb, "rooms/ABCD/timer"), {
+      durationMs: 1000,
+      remainingMs: 1000,
+      running: false,
+    })),
+  );
+  await step("host writes a private draw word", () =>
+    assertSucceeds(set(ref(hostDb, `secrets/ABCD/agents/${PLAYER_ONE}/drawWord`), "apple")),
+  );
+  await step("player cannot read another agent draw word", () =>
+    assertFails(get(ref(otherDb, `secrets/ABCD/agents/${PLAYER_ONE}/drawWord`))),
+  );
+  await step("host grants loyal intel", () =>
+    assertSucceeds(set(ref(hostDb, `secrets/ABCD/agents/${PLAYER_ONE}/loyals/${PLAYER_TWO}`), true)),
+  );
+  await step("player cannot grant themselves loyal intel", () =>
+    assertFails(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_ONE}/loyals/${PLAYER_TWO}`), true)),
+  );
+  await step("player cannot rewrite their own role", () =>
+    assertFails(set(ref(playerDb, `secrets/ABCD/agents/${PLAYER_ONE}/role`), "double")),
   );
   await step("host opens the hunt", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {

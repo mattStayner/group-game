@@ -61,31 +61,42 @@
   flex: 0 0 auto;
   width: var(--size);
   position: relative;
-  z-index: calc(10 - var(--i));
-  animation: unpack 1s calc(0.5s + var(--i) * 0.16s) cubic-bezier(0.2, 0.9, 0.25, 1.12) both;
 }
 
-.doll-slot .doll {
+/* Every rim sits behind every doll, and larger dolls sit in front, so an inner doll stays between its shell's back and front. */
+.doll-slot .doll,
+.doll-rim {
+  position: relative;
+  z-index: calc(20 - var(--i));
   transform-origin: 50% 100%;
-  animation: sway 5s calc(var(--i) * -0.9s) ease-in-out infinite;
+  will-change: transform;
+}
+
+.doll-rim {
+  position: absolute;
+  inset: 0;
+  z-index: var(--i);
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  visibility: hidden;
 }
 
 .doll-slot .doll-glint { animation-delay: calc(1.8s + var(--i) * 0.18s); }
 
-.doll-slot:first-child { animation: none; }
-
-.doll-slot:first-child .doll-lid { animation: peek 13s 0.1s ease-in-out infinite; }
-
 .doll-nest.dancing .doll { animation: dance 0.9s calc(var(--i) * -0.225s) ease-in-out infinite; }
 
-.lobby-stage .doll-nest { padding-top: clamp(40px, 7vw, 96px); }
+/* Headroom for the largest lid, which lifts about 39% of the nest width. */
+.lobby-stage .doll-nest { padding-top: 39%; }
 
 .join-form .doll-nest,
 .player-stage .doll-nest {
   width: min(250px, 80%);
   margin: 0 auto;
-  padding-top: 26px;
+  padding-top: 98px;
 }
+
+.player-stage .doll-nest.dancing { padding-top: 26px; }
 
 /* Book cover stamp */
 
@@ -226,26 +237,10 @@
   88%, 100% { transform: translateX(110px); }
 }
 
-@keyframes unpack {
-  from { transform: translateX(var(--from)) scale(0.7); opacity: 0; }
-  30% { opacity: 1; }
-  to { transform: none; opacity: 1; }
-}
-
-@keyframes sway {
-  0%, 100% { transform: rotate(-1.8deg); }
-  50% { transform: rotate(1.8deg); }
-}
-
 @keyframes dance {
   0%, 100% { transform: rotate(-9deg); }
   25%, 75% { transform: translateY(-9%) rotate(0); }
   50% { transform: rotate(9deg); }
-}
-
-@keyframes peek {
-  0%, 17%, 100% { transform: none; }
-  4%, 12% { transform: translateY(-62px) rotate(-9deg); }
 }
 
 @keyframes stamp {

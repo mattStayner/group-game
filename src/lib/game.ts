@@ -3,6 +3,7 @@ import {
   BOOK_NAMES,
   GROUP_COUNT,
   ICEBREAKERS,
+  ROUND1_TIMER_SECONDS,
   ROUND2_GAMES,
   VOTE_CATEGORIES,
 } from "./content";
@@ -17,6 +18,8 @@ import type {
   ScoreRow,
   VoteCategory,
 } from "../types";
+
+export { shuffle };
 
 const AWARD_BEATS = 4;
 const BOOK_NAME_SET = new Set(BOOK_NAMES.map((name) => name.toLowerCase()));
@@ -76,15 +79,33 @@ export function contacted(room: Room, left: string, right: string): boolean {
   return Boolean(room.contacts?.[pairKey(left, right)]);
 }
 
+export function danceMatched(room: Room, left: string, right: string): boolean {
+  return Boolean(room.players?.[left]?.danceMarks?.[right] && room.players?.[right]?.danceMarks?.[left]);
+}
+
 export function pickHandshakeQuestion(): string {
   return ICEBREAKERS[Math.floor(Math.random() * ICEBREAKERS.length)] ?? ICEBREAKERS[0];
+}
+
+export function sameTeam(teams: Room["teams"], left: string, right: string): boolean {
+  const teamId = teamIdFor(teams, left);
+  return Boolean(teamId && teamId === teamIdFor(teams, right));
+}
+
+export function groupNumberFor(teams: Room["teams"], uid: string): number | null {
+  const teamId = teamIdFor(teams, uid);
+  if (!teamId) return null;
+  const groupNumber = Number(teamId.replace("t", ""));
+  return Number.isFinite(groupNumber) ? groupNumber : null;
 }
 
 export function assignTeams(players: ConnectedPlayer[]): Record<string, Record<string, true>> {
   const teams: Record<string, Record<string, true>> = {};
   if (players.length < 2) return teams;
   const shuffled = shuffle(players);
-  const groupCount = Math.min(GROUP_COUNT, Math.max(1, Math.floor(shuffled.length / 2)));
+  const groupCount = shuffled.length >= GROUP_COUNT
+    ? GROUP_COUNT
+    : Math.max(1, Math.floor(shuffled.length / 2));
   const base = Math.floor(shuffled.length / groupCount);
   const extra = shuffled.length % groupCount;
   let cursor = 0;
@@ -123,17 +144,94 @@ export function currentRound2Game(room: Room): Round2Game | null {
   return ROUND2_GAMES[index] ?? null;
 }
 
+export function teamIdsOf(room: Room): string[] {
+  return Object.keys(room.teams ?? {}).sort();
+}
+
+export function accuracyNames(misses: number): number {
+  return Math.max(0, 6 - Math.max(0, Math.floor(misses)));
+}
+
+export function placeNames(place: number): number {
+  return Math.max(0, 7 - Math.max(1, Math.floor(place)));
+}
+
+export function pictionaryRoundCount(game: Round2Game | null): number {
+  return game?.pictionaryRounds ?? 0;
+}
+
+export function currentPictionaryIndex(room: Room, game: Round2Game | null): number {
+  if (!game || game.scoring !== "pictionary") return 0;
+  const max = Math.max(0, pictionaryRoundCount(game) - 1);
+  return Math.min(max, Math.max(0, Math.floor(room.round2?.[game.id]?.pictionaryIndex ?? 0)));
+}
+
+export function timerRemainingMs(timer: Room["timer"], now = Date.now()): number {
+  if (!timer) return 0;
+  if (!timer.running || !timer.startedAt) return Math.max(0, timer.remainingMs);
+  return Math.max(0, timer.remainingMs - (now - timer.startedAt));
+}
+
+export function idleTimer(seconds: number): NonNullable<Room["timer"]> {
+  const durationMs = Math.max(0, Math.floor(seconds) * 1000);
+  return {
+    durationMs,
+    remainingMs: durationMs,
+    running: false,
+    startedAt: null,
+    ended: false,
+  };
+}
+
+export function runningTimer(seconds: number, now = Date.now()): NonNullable<Room["timer"]> {
+  const durationMs = Math.max(0, Math.floor(seconds) * 1000);
+  return {
+    durationMs,
+    remainingMs: durationMs,
+    running: true,
+    startedAt: now,
+    ended: false,
+  };
+}
+
+export function timerWrite(timer: NonNullable<Room["timer"]>): Record<string, unknown> {
+  const next: Record<string, unknown> = {
+    durationMs: timer.durationMs,
+    remainingMs: timer.remainingMs,
+    running: timer.running,
+    ended: Boolean(timer.ended),
+  };
+  if (timer.startedAt) next.startedAt = timer.startedAt;
+  return next;
+}
+
 export function round2WinnersMarked(room: Room, game: Round2Game | null): boolean {
   if (!game) return true;
   const result = room.round2?.[game.id];
-  if (game.winnerType === "group") return Boolean(result?.winnerTeam);
-  const teamIds = Object.keys(room.teams ?? {});
-  return teamIds.length > 0 && teamIds.every((teamId) => Boolean(result?.winners?.[teamId]));
+  const teamIds = teamIdsOf(room);
+  if (teamIds.length === 0) return false;
+  if (game.scoring === "accuracy") {
+    return teamIds.every((teamId) => typeof result?.misses?.[teamId] === "number");
+  }
+  if (game.scoring === "places") {
+    const places = teamIds.map((teamId) => result?.places?.[teamId]);
+    if (places.some((place) => typeof place !== "number")) return false;
+    return new Set(places).size === teamIds.length;
+  }
+  if (game.scoring === "pictionary") {
+    return Boolean(result?.pictionaryWinner);
+  }
+  return teamIds.some((teamId) => Boolean(result?.winnerTeams?.[teamId]));
 }
 
 export function round2GameReady(room: Room, game: Round2Game | null): boolean {
   if (!game) return true;
-  return Boolean(room.round2?.[game.id]?.granted) && round2WinnersMarked(room, game);
+  return Boolean(room.round2?.[game.id]?.granted);
+}
+
+export function pickOne<T>(items: T[]): T | undefined {
+  if (items.length === 0) return undefined;
+  return items[Math.floor(Math.random() * items.length)];
 }
 
 export function knownLoyalIds(secret: AgentSecret | null | undefined): Set<string> {
@@ -291,9 +389,21 @@ export function voteLabel(category: VoteCategory): string {
   return VOTE_CATEGORIES.find((item) => item.id === category)?.label ?? category;
 }
 
-export function photoIntelCount(place: 1 | 2 | 3 | undefined): number {
-  if (place === 1) return 3;
-  if (place === 2) return 2;
-  if (place === 3) return 1;
-  return 0;
+export function formatTimer(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
+
+export function gamesAreOpen(room: Room | null | undefined): boolean {
+  return room?.phase === "round3" && !room.huntOpen;
+}
+
+export function phaseTimerSeconds(room: Room | null | undefined): number | null {
+  if (!room) return null;
+  if (room.phase === "round1") return ROUND1_TIMER_SECONDS;
+  if (!gamesAreOpen(room)) return null;
+  return currentRound2Game(room)?.timerSeconds ?? null;
+}
+

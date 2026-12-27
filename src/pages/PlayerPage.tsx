@@ -1,18 +1,25 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { DollNest, Matryoshka } from "../components/Matryoshka";
+import { DollNest } from "../components/DollNest";
+import { Matryoshka } from "../components/Matryoshka";
+import { NameAutocomplete } from "../components/NameAutocomplete";
 import {
-  BOOK_NAMES,
+  DANCE_PARTNER_MAX,
+  DANCE_SELECT_PROMPT,
   GAME_TITLE,
   ROUND2_GAMES,
   VOTE_CATEGORIES,
 } from "../lib/content";
 import { auth, emulatorMode } from "../lib/firebase";
 import {
+  canonicalBookName,
   contacted,
   currentRound2Game,
+  danceMatched,
+  groupNumberFor,
   handshakeTarget,
   huntPickCount,
+  sameTeam,
   teamIdFor,
   teamMemberIds,
 } from "../lib/game";
@@ -25,8 +32,10 @@ import {
   describeError,
   dismissIntel,
   joinRoom,
+  leaveAsk,
   readPlayerSession,
   recordContactIntel,
+  recordDanceIntel,
   registeredPlayers,
   respondToAsk,
   resumeIfRegistered,
@@ -174,33 +183,34 @@ function GroupCard({
   );
 }
 
-function RoleBanner({ secret, doubleCount }: { secret: AgentSecret | null; doubleCount?: number }) {
-  if (!secret?.role) return <p className="muted">Waiting for your sealed orders…</p>;
-  return (
-    <p className={secret.role === "double" ? "clue-card" : "done-card"} data-testid="role-banner">
-      {secret.role === "double"
-        ? "You are a double agent. Keep it quiet."
-        : doubleCount === 1
-          ? "You are a loyal spy. Find the double agent."
-          : `You are a loyal spy. Find the ${doubleCount ?? ""} double agents.`}
-    </p>
-  );
+function teamStatusLabel(room: Room, uid: string | null, targetUid: string): string | null {
+  if (!uid || !room.teams) return null;
+  const groupNumber = groupNumberFor(room.teams, targetUid);
+  if (groupNumber === null) return null;
+  return sameTeam(room.teams, uid, targetUid)
+    ? `On your team · Group ${groupNumber}`
+    : `Not on your team · Group ${groupNumber}`;
 }
 
 function IntelDialog({
   secret,
   players,
+  room,
+  uid,
   busy,
   onDismiss,
 }: {
   secret: AgentSecret | null;
   players: ConnectedPlayer[];
+  room: Room;
+  uid: string | null;
   busy: boolean;
   onDismiss: () => Promise<void>;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const pending = secret?.pendingIntel;
-  const names = pending?.names ? Object.keys(pending.names) : pending?.target ? [pending.target] : [];
+  const names = (pending?.names ? Object.keys(pending.names) : pending?.target ? [pending.target] : [])
+    .filter((targetUid) => targetUid !== uid);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -227,14 +237,16 @@ function IntelDialog({
         </p>
       ) : (
         <ul className="intel-list">
-          {names.map((uid) => {
-            const player = players.find((item) => item.uid === uid);
-            const role = secret?.checks?.[uid] ?? pending?.role;
+          {names.map((targetUid) => {
+            const player = players.find((item) => item.uid === targetUid);
+            const role = secret?.checks?.[targetUid] ?? pending?.role;
+            const teamLabel = teamStatusLabel(room, uid, targetUid);
             return (
-              <li key={uid}>
+              <li key={targetUid}>
                 <strong>{player?.name ?? "That agent"}</strong>
                 {": "}
                 {role === "double" ? "double agent" : "loyal spy"}
+                {teamLabel ? <p className="muted">{teamLabel}</p> : null}
               </li>
             );
           })}
@@ -260,6 +272,7 @@ function RoundOne({
   onCancel,
   onRespond,
   onAnswered,
+  onLeave,
 }: {
   room: Room;
   uid: string;
@@ -270,6 +283,7 @@ function RoundOne({
   onCancel: () => Promise<void>;
   onRespond: (accept: boolean) => Promise<void>;
   onAnswered: () => Promise<void>;
+  onLeave: () => Promise<void>;
 }) {
   const incoming = room.handshakes?.[uid];
   const outgoing = Object.entries(room.handshakes ?? {}).find(([, handshake]) => handshake.from === uid);
@@ -278,6 +292,9 @@ function RoundOne({
   const locked = Boolean(handshakeTarget(room, uid) || room.active?.[uid]);
   const incomingDialog = useRef<HTMLDialogElement>(null);
   const questionDialog = useRef<HTMLDialogElement>(null);
+  const answerDialog = useRef<HTMLDialogElement>(null);
+  const talking = incoming?.status === "accepted" || outgoing?.[1].status === "accepted";
+  const [confirmLeave, setConfirmLeave] = useState(false);
 
   useEffect(() => {
     const dialog = incomingDialog.current;
@@ -299,51 +316,62 @@ function RoundOne({
     }
   }, [outgoing?.[1].status]);
 
+  useEffect(() => {
+    const dialog = answerDialog.current;
+    if (!dialog) return;
+    if (incoming?.status === "accepted") {
+      if (!dialog.open) dialog.showModal();
+    } else {
+      setConfirmLeave(false);
+      if (dialog.open) dialog.close();
+    }
+  }, [incoming?.status]);
+
   return (
     <>
-      <h1 data-testid="player-prompt">{room.prompt}</h1>
-      <p className="muted">Ask anyone a question. After they answer, your phone will tell you if they are a double agent. Mark your book.</p>
-
-      {incoming?.status === "accepted" ? (
-        <p className="done-card">Answer {incomingFrom?.name ?? "the other agent"}'s question out loud.</p>
-      ) : null}
-      {outgoing?.[1].status === "pending" ? (
+      {talking ? null : (
         <>
-          <p className="muted">Waiting for {outgoingTarget?.name ?? "that agent"} to accept.</p>
-          <button type="button" className="secondary" data-testid="cancel-ask" disabled={busy} onClick={() => void onCancel()}>
-            Cancel
-          </button>
-        </>
-      ) : null}
+          <h1 data-testid="player-prompt">Pick a spy to talk to.</h1>
 
-      <ul className="mission-list">
-        {players
-          .filter((player) => player.uid !== uid)
-          .map((player) => {
-            const alreadyAsked = Boolean(asked[player.uid] || contacted(room, uid, player.uid));
-            const targetBusy = Boolean(handshakeTarget(room, player.uid) || room.active?.[player.uid]);
-            return (
-              <li key={player.uid} className="mission">
-                <img src={player.photo} alt="" />
-                <div>
-                  <p className="winner-name">{player.name}</p>
-                  {alreadyAsked ? (
-                    <p className="muted">Checked</p>
-                  ) : (
-                    <button
-                      type="button"
-                      data-testid={`ask-${player.uid}`}
-                      disabled={busy || locked || targetBusy}
-                      onClick={() => void onAsk(player.uid)}
-                    >
-                      ASK
-                    </button>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-      </ul>
+          {outgoing?.[1].status === "pending" ? (
+            <>
+              <p className="muted">Waiting for {outgoingTarget?.name ?? "that agent"} to accept.</p>
+              <button type="button" className="secondary" data-testid="cancel-ask" disabled={busy} onClick={() => void onCancel()}>
+                Cancel
+              </button>
+            </>
+          ) : null}
+
+          <ul className="mission-list">
+            {players
+              .filter((player) => player.uid !== uid)
+              .map((player) => {
+                const alreadyAsked = Boolean(asked[player.uid] || contacted(room, uid, player.uid));
+                const targetBusy = Boolean(handshakeTarget(room, player.uid) || room.active?.[player.uid]);
+                return (
+                  <li key={player.uid} className="mission">
+                    <img src={player.photo} alt="" />
+                    <div>
+                      <p className="winner-name">{player.name}</p>
+                      {alreadyAsked ? (
+                        <p className="muted">Checked</p>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`ask-${player.uid}`}
+                          disabled={busy || locked || targetBusy}
+                          onClick={() => void onAsk(player.uid)}
+                        >
+                          ASK
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+          </ul>
+        </>
+      )}
 
       <dialog
         ref={incomingDialog}
@@ -381,6 +409,60 @@ function RoundOne({
             ANSWERED
           </button>
         </div>
+      </dialog>
+
+      <dialog
+        ref={answerDialog}
+        className="name-dialog"
+        aria-labelledby={confirmLeave ? "leave-ask-title" : "answer-title"}
+        onCancel={(event) => {
+          event.preventDefault();
+          setConfirmLeave(true);
+        }}
+      >
+        {confirmLeave ? (
+          <>
+            <h2 id="leave-ask-title">Leave this conversation?</h2>
+            <p className="muted">You can talk to them later.</p>
+            <div className="dialog-actions">
+              <button
+                type="button"
+                data-testid="confirm-leave-ask"
+                disabled={busy}
+                onClick={() => void onLeave()}
+              >
+                Leave
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                data-testid="stay-in-ask"
+                disabled={busy}
+                onClick={() => setConfirmLeave(false)}
+              >
+                Stay
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="dialog-head">
+              <h2 id="answer-title">{incomingFrom?.name ?? "An agent"} is asking you</h2>
+              <button
+                type="button"
+                className="dialog-close"
+                data-testid="leave-ask"
+                aria-label="Leave this conversation"
+                disabled={busy}
+                onClick={() => setConfirmLeave(true)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="clue-card">Answer their question out loud.</p>
+            <p className="muted">Wait until they mark it answered.</p>
+          </>
+        )}
       </dialog>
     </>
   );
@@ -551,6 +633,17 @@ export function PlayerPage() {
   }, [session, room, uid, phase, players, secret?.checks]);
 
   useEffect(() => {
+    if (!session || !room || !uid || phase !== "round2" || !me?.danceMarks) return;
+    const pending = Object.keys(me.danceMarks).filter(
+      (targetUid) => danceMatched(room, uid, targetUid) && !secret?.checks?.[targetUid],
+    );
+    if (pending.length === 0) return;
+    void recordDanceIntel(session.code).catch((err: unknown) => {
+      setError(describeError(err));
+    });
+  }, [session, room, uid, phase, me?.danceMarks, secret?.checks]);
+
+  useEffect(() => {
     if (me?.danceMarks) setDancePicks(Object.keys(me.danceMarks));
   }, [me?.danceMarks]);
 
@@ -569,7 +662,14 @@ export function PlayerPage() {
     <main className="shell player-shell">
       <header className="topbar">
         <p className="brand"><Matryoshka />{GAME_TITLE}</p>
-        <p className="role">Agent</p>
+        {me ? (
+          <p className="agent-chip" data-testid="agent-identity" aria-label={`You are ${me.name}`}>
+            <img src={me.photo} alt="" />
+            <span>{me.name}</span>
+          </p>
+        ) : (
+          <p className="role">{session?.name || "Agent"}</p>
+        )}
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
       </header>
 
@@ -579,36 +679,23 @@ export function PlayerPage() {
 
       {booting ? <p className="status">Rejoining…</p> : null}
 
-      {!booting && !session ? (
+      {!booting && !session && code.length !== 4 ? (
+        <section className="panel">
+          <h1>Join from the host</h1>
+          <p className="muted">Open the join link or scan the QR code on the host TV.</p>
+        </section>
+      ) : null}
+
+      {!booting && !session && code.length === 4 ? (
         <form className="panel join-form" onSubmit={(event) => void onSubmit(event)}>
           <DollNest />
           <h1>Register</h1>
-          <label htmlFor="room-code">Room code</label>
-          <input
-            id="room-code"
-            data-testid="code-input"
-            value={code}
-            autoCapitalize="characters"
-            autoComplete="off"
-            spellCheck={false}
-            maxLength={4}
-            onChange={(event) => setCode(event.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4))}
+          <NameAutocomplete
+            value={name}
+            takenNames={takenNames}
+            disabled={busy}
+            onChange={setName}
           />
-          <p className="muted">Pick your name from the spy book.</p>
-          <div className="name-picks" data-testid="name-picks">
-            {BOOK_NAMES.filter((option) => !takenNames.has(option.toLowerCase())).map((option) => (
-              <button
-                key={option}
-                type="button"
-                className={name === option ? undefined : "secondary"}
-                data-testid={`name-${option}`}
-                onClick={() => setName(option)}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-          {name ? <p className="done-card">Cover name: {name}</p> : null}
           <label htmlFor="selfie">Selfie</label>
           <input
             id="selfie"
@@ -675,7 +762,7 @@ export function PlayerPage() {
           <button
             type="submit"
             data-testid="join"
-            disabled={busy || code.length !== 4 || name.trim().length === 0}
+            disabled={busy || code.length !== 4 || !canonicalBookName(name) || takenNames.has(name.trim().toLowerCase())}
           >
             {busy ? "Registering…" : "Register"}
           </button>
@@ -704,8 +791,7 @@ export function PlayerPage() {
 
       {session && room && me && uid && phase === "round1" ? (
         <section className="panel player-stage" data-testid="player-state">
-          <p className="kicker">Round 1</p>
-          <RoleBanner secret={secret} doubleCount={room.doubleCount} />
+          <p className="kicker">Spy Talk</p>
           <RoundOne
             room={room}
             uid={uid}
@@ -716,40 +802,38 @@ export function PlayerPage() {
             onCancel={() => run(() => cancelAsk(session.code))}
             onRespond={(accept) => run(() => respondToAsk(session.code, accept))}
             onAnswered={() => run(() => completeAsk(session.code))}
+            onLeave={() => run(() => leaveAsk(session.code))}
           />
         </section>
       ) : null}
 
-      {session && room && me && phase === "round2" ? (
+      {session && room && me && phase === "round2" && !room.danceDone ? (
         <section className="panel player-stage" data-testid="player-state">
-          <p className="kicker">Round 2</p>
-          <RoleBanner secret={secret} doubleCount={room.doubleCount} />
-          <h1 data-testid="player-prompt">{game?.title ?? room.prompt}</h1>
-          <GroupCard room={room} uid={uid} players={players} />
-          {game ? <p className="clue-card">{game.rules}</p> : <p className="muted">Wait for the host.</p>}
-          {ROUND2_GAMES.length > 0 ? (
-            <p className="muted">
-              Game {(room.gameIndex ?? 0) + 1} of {ROUND2_GAMES.length}. Winners get a loyal name.
-            </p>
-          ) : null}
+          <DollNest dancing />
+          <h1 data-testid="player-prompt">Sasha dance</h1>
         </section>
       ) : null}
 
-      {session && room && me && phase === "dance" ? (
+      {session && room && me && phase === "round2" && room.danceDone ? (
         <section className="panel player-stage" data-testid="player-state">
-          <p className="kicker">Sasha break</p>
-          <DollNest dancing />
-          <RoleBanner secret={secret} doubleCount={room.doubleCount} />
-          <h1 data-testid="player-prompt">{room.prompt}</h1>
-          <p className="muted">After the dance, mark everyone you danced with.</p>
+          <p className="kicker">Round 2 · Sasha dance</p>
+          <h1 data-testid="player-prompt">{DANCE_SELECT_PROMPT}</h1>
+          <p className="muted">
+            You can mark up to {DANCE_PARTNER_MAX}. They must mark you too. If you both name each other, you find out if that person is a spy.
+          </p>
+          <p className="muted">
+            {dancePicks.length} of {DANCE_PARTNER_MAX} marked
+          </p>
           <DossierPick
             players={players}
             selected={dancePicks}
             disabledUid={uid ?? undefined}
             onPick={(picked) => {
-              setDancePicks((current) =>
-                current.includes(picked) ? current.filter((item) => item !== picked) : [...current, picked],
-              );
+              setDancePicks((current) => {
+                if (current.includes(picked)) return current.filter((item) => item !== picked);
+                if (current.length >= DANCE_PARTNER_MAX) return current;
+                return [...current, picked];
+              });
             }}
           />
           <button
@@ -760,17 +844,51 @@ export function PlayerPage() {
           >
             {me.danceMarks ? "Update dance partners" : "Lock dance partners"}
           </button>
+          {me.danceMarks && uid ? (
+            <ul className="intel-list">
+              {Object.keys(me.danceMarks).map((targetUid) => {
+                const partner = players.find((player) => player.uid === targetUid);
+                const matched = danceMatched(room, uid, targetUid);
+                const role = secret?.checks?.[targetUid];
+                return (
+                  <li key={targetUid}>
+                    <strong>{partner?.name ?? "That agent"}</strong>
+                    {": "}
+                    {matched && role
+                      ? role === "double"
+                        ? "double agent"
+                        : "loyal spy"
+                      : "waiting for them to mark you"}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
         </section>
       ) : null}
 
       {session && room && me && phase === "round3" ? (
         <section className="panel player-stage" data-testid="player-state">
-          <p className="kicker">Round 3</p>
-          <RoleBanner secret={secret} doubleCount={room.doubleCount} />
-          <h1 data-testid="player-prompt">{room.prompt}</h1>
-          <GroupCard room={room} uid={uid} players={players} />
+          <p className="kicker">{room.huntOpen ? "Hunt" : "Round 3"}</p>
+          <h1 data-testid="player-prompt">{room.huntOpen ? room.prompt : (game?.title ?? room.prompt)}</h1>
           {!room.huntOpen ? (
-            <p className="muted">Put the printed photos in order with your group. Fastest groups get loyal names.</p>
+            <>
+              <GroupCard room={room} uid={uid} players={players} />
+              {secret?.drawWord ? (
+                <>
+                  <p className="clue-card">Draw this with your spy pen. Do not say the word.</p>
+                  <p className="draw-word" data-testid="draw-word">{secret.drawWord}</p>
+                </>
+              ) : game?.scoring === "pictionary" ? (
+                <p className="muted">Watch your group's drawer. After the timer, use your lights and guess.</p>
+              ) : null}
+              {game ? <p className="clue-card">{game.rules}</p> : <p className="muted">Wait for the host.</p>}
+              {ROUND2_GAMES.length > 0 ? (
+                <p className="muted">
+                  Game {(room.gameIndex ?? 0) + 1} of {ROUND2_GAMES.length}. Look at the TV for the timer.
+                </p>
+              ) : null}
+            </>
           ) : (
             <>
               <p>Pick {huntNeeded === 1 ? "1 suspect" : `${huntNeeded} suspects`}.</p>
@@ -850,6 +968,8 @@ export function PlayerPage() {
         <IntelDialog
           secret={secret}
           players={players}
+          room={room}
+          uid={uid}
           busy={busy}
           onDismiss={() => run(() => dismissIntel(session.code))}
         />
