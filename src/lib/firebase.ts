@@ -24,7 +24,7 @@ const firebaseConfig = useEmulator
   ? {
       apiKey: "demo-api-key",
       authDomain: "localhost",
-      databaseURL: "https://demo-party-game.firebaseio.com",
+      databaseURL: "https://demo-party-game-default-rtdb.firebaseio.com",
       projectId: "demo-party-game",
       appId: "demo-app-id",
     }

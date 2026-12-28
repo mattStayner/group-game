@@ -175,6 +175,7 @@
               }
             },
             "danceMarks": {
+              ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now && root.child('rooms').child($code).child('phase').val() === 'round2' && !newData.exists()",
               ".validate": "!newData.exists() || (root.child('rooms').child($code).child('phase').val() === 'round2' && root.child('rooms').child($code).child('danceDone').val() === true)",
               "$target": {
                 ".validate": "newData.val() === true && $target !== $uid"
@@ -270,10 +271,11 @@
       "$code": {
         "seen": {
           "$viewer": {
+            ".read": "auth != null && (auth.uid === $viewer || root.child('rooms').child($code).child('hostUid').val() === auth.uid)",
             "$target": {
               ".read": "auth != null && (auth.uid === $viewer || root.child('rooms').child($code).child('hostUid').val() === auth.uid)",
-              ".write": "auth != null && auth.uid === $viewer && $target !== $viewer && (!newData.exists() || newData.val() === true) && ((root.child('rooms').child($code).child('phase').val() === 'round1' && root.child('rooms').child($code).child('contacts').child(auth.uid < $target ? auth.uid + '~' + $target : $target + '~' + auth.uid).exists()) || (root.child('rooms').child($code).child('phase').val() === 'round2' && root.child('rooms').child($code).child('players').child(auth.uid).child('danceMarks').child($target).exists() && root.child('rooms').child($code).child('players').child($target).child('danceMarks').child(auth.uid).exists()))",
-              ".validate": "newData.val() === true"
+              ".write": "auth != null && $target !== $viewer && ((auth.uid === $viewer && (!newData.exists() || newData.val() === true) && ((root.child('rooms').child($code).child('phase').val() === 'round1' && root.child('rooms').child($code).child('contacts').child(auth.uid < $target ? auth.uid + '~' + $target : $target + '~' + auth.uid).exists()) || (root.child('rooms').child($code).child('phase').val() === 'round2' && root.child('rooms').child($code).child('players').child(auth.uid).child('danceMarks').child($target).exists() && root.child('rooms').child($code).child('players').child($target).child('danceMarks').child(auth.uid).exists()))) || (root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now && root.child('rooms').child($code).child('phase').val() === 'round2' && !newData.exists()))",
+              ".validate": "!newData.exists() || newData.val() === true"
             }
           }
         }

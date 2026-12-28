@@ -4,9 +4,11 @@ import { useEffect, useRef, useState } from "react";
 export function DanceMusic({
   playing,
   onPlayingChange,
+  resetKey = 0,
 }: {
   playing: boolean;
   onPlayingChange: (playing: boolean) => void;
+  resetKey?: number;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -18,6 +20,15 @@ export function DanceMusic({
       onPlayingChange(false);
     };
   }, [onPlayingChange]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || resetKey === 0) return;
+    audio.pause();
+    audio.currentTime = 0;
+    onPlayingChange(false);
+    setError(null);
+  }, [resetKey, onPlayingChange]);
 
   async function toggle() {
     const audio = audioRef.current;

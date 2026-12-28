@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-export type DollTone = "crimson" | "ink" | "gold" | "malachite";
+export type DollTone = "crimson" | "ink" | "gold" | "malachite" | "cobalt";
 
 const BODY =
   "M100 22C138 22 158 50 156 84C155 104 150 112 158 130C176 156 184 188 180 222C177 256 160 280 146 286H54C40 280 23 256 20 222C16 188 24 156 42 130C50 112 45 104 44 84C42 50 62 22 100 22Z";

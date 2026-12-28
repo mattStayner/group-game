@@ -269,6 +269,22 @@ try {
   await step("player can mark a matched dance partner as seen", () =>
     assertSucceeds(set(ref(playerDb, `proofs/ABCD/seen/${PLAYER_ONE}/${PLAYER_TWO}`), true)),
   );
+  await step("player cannot clear another player's dance marks", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_TWO}/danceMarks`), null)),
+  );
+  await step("host can clear dance marks to start the dance over", () =>
+    assertSucceeds(set(ref(hostDb, `rooms/ABCD/players/${PLAYER_ONE}/danceMarks`), null)),
+  );
+  await step("host can clear a dance proof to start the dance over", () =>
+    assertSucceeds(set(ref(hostDb, `proofs/ABCD/seen/${PLAYER_ONE}/${PLAYER_TWO}`), null)),
+  );
+  await step("host can reopen the dance", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
+      danceDone: null,
+      dancePlaying: null,
+      prompt: "Sasha dance",
+    })),
+  );
 
   await step("player listener receives the next phase", async () => {
     const seen = waitForValue(playerDb, "rooms/ABCD/phase", "round3");
@@ -276,7 +292,7 @@ try {
       status: "live",
       phase: "round3",
       round: 3,
-      prompt: "Picture order",
+      prompt: "Dice roll relay",
       gameIndex: 0,
     });
     await seen;

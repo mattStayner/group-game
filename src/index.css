@@ -781,11 +781,16 @@ input {
   color: var(--ink);
 }
 
-.dance-music {
+.dance-music,
+.dance-controls {
   display: flex;
   justify-content: center;
+  align-items: center;
+  gap: 12px;
   margin-top: 20px;
 }
+
+.dance-controls .dance-music { margin: 0; }
 
 .mission-music {
   margin-left: auto;
@@ -838,8 +843,6 @@ input {
 
 .tv-stage .clue-card p { margin: 0; }
 
-.tv-round3 > .done-card { padding-block: 6px; }
-
 .tv-stage .clue-card .muted { margin-top: 6px; }
 
 .tv-round1 > .dance-call {
@@ -876,7 +879,8 @@ input {
   padding-top: calc(min(92cqw, calc(100cqh / 0.58), 1000px) * 0.1);
 }
 
-.tv-stage .dance-music { margin: 0; }
+.tv-stage .dance-music,
+.tv-stage .dance-controls { margin: 0; }
 
 .tv-game-head {
   display: flex;

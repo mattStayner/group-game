@@ -43,6 +43,7 @@ import {
   nextPictionaryRound,
   registeredPlayers,
   removeLobbyPlayer,
+  resetDance,
   setDancePlaying,
   startRound,
   toggleRound2WinnerTeam,
@@ -249,6 +250,7 @@ export function HostPage() {
   const [awardStep, setAwardStep] = useState(0);
   const [awardAutoPlay, setAwardAutoPlay] = useState(true);
   const [musicPlaying, setMusicPlaying] = useState(false);
+  const [danceResetKey, setDanceResetKey] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [panel, setPanel] = useState<"players" | "scoring" | null>(null);
   const [confirm, setConfirm] = useState<ConfirmPrompt | null>(null);
@@ -525,6 +527,29 @@ export function HostPage() {
                 Manage players
               </button>
             ) : null}
+            {phase === "round2" ? (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="dance-reset-menu"
+                disabled={busy}
+                onClick={() =>
+                  setConfirm({
+                    title: "Start the dance over?",
+                    detail: "This rewinds the song and clears any partners marked so far.",
+                    label: "Start over",
+                    run: () =>
+                      run(async () => {
+                        setMusicPlaying(false);
+                        setDanceResetKey((current) => current + 1);
+                        await resetDance(code);
+                      }),
+                  })
+                }
+              >
+                Start over
+              </button>
+            ) : null}
             {phase === "round1" ? (
               <button
                 type="button"
@@ -616,7 +641,7 @@ export function HostPage() {
               </>
             )}
 
-            {room?.doubleCount && !clockLive && phase !== "lobby" && phase !== "round1" && phase !== "reveal" && phase !== "awards" && phase !== "ended" ? (
+            {room?.doubleCount && !clockLive && phase === "vote" ? (
               <p className="done-card" data-testid="double-count">
                 {room.doubleCount === 1 ? "1 double agent is hiding" : `${room.doubleCount} double agents are hiding`}
               </p>
@@ -641,7 +666,36 @@ export function HostPage() {
                 <div className="tv-art">
                   <DollNest dancing={!room?.danceDone} still={!room?.danceDone && !musicPlaying} className="tv-dance" />
                 </div>
-                {room?.danceDone ? null : <DanceMusic playing={musicPlaying} onPlayingChange={setMusicPlaying} />}
+                <div className="dance-controls">
+                  {room?.danceDone ? null : (
+                    <DanceMusic
+                      playing={musicPlaying}
+                      onPlayingChange={setMusicPlaying}
+                      resetKey={danceResetKey}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="secondary"
+                    data-testid="dance-reset"
+                    disabled={busy}
+                    onClick={() =>
+                      setConfirm({
+                        title: "Start the dance over?",
+                        detail: "This rewinds the song and clears any partners marked so far.",
+                        label: "Start over",
+                        run: () =>
+                          run(async () => {
+                            setMusicPlaying(false);
+                            setDanceResetKey((current) => current + 1);
+                            await resetDance(code);
+                          }),
+                      })
+                    }
+                  >
+                    Start over
+                  </button>
+                </div>
               </>
             ) : null}
 

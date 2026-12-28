@@ -7,14 +7,27 @@ const SIZES: { tone: DollTone; size: number }[] = [
   { tone: "ink", size: 26 },
   { tone: "malachite", size: 19.5 },
   { tone: "gold", size: 14.5 },
-  { tone: "crimson", size: 10.5 },
+  { tone: "cobalt", size: 10.5 },
 ];
 
-const DOLLS = SIZES.map((doll, index) => {
-  const edge = SIZES.slice(0, index).reduce((sum, item) => sum + item.size, 0);
-  // `unit` is one unit of the doll's 200 x 276 drawing, in nest-width percent.
-  return { ...doll, center: edge + doll.size / 2, unit: doll.size / 200 };
-});
+/** The painted body sits inside the 200-wide drawing, so slot edges are not the visible edges. */
+const BODY_INSET = 16 / 200;
+/** Equal gap between painted bodies, in nest-width percent. */
+const ROW_GAP = 3.2;
+
+const DOLLS = (() => {
+  let visRight = 0;
+  let prevSlotRight = 0;
+  return SIZES.map((doll, index) => {
+    const visLeft = index === 0 ? doll.size * BODY_INSET : visRight + ROW_GAP;
+    const slotLeft = visLeft - doll.size * BODY_INSET;
+    visRight = visLeft + doll.size * (1 - 2 * BODY_INSET);
+    const margin = index === 0 ? 0 : slotLeft - prevSlotRight;
+    prevSlotRight = slotLeft + doll.size;
+    // `unit` is one unit of the doll's 200 x 276 drawing, in nest-width percent.
+    return { ...doll, margin, center: slotLeft + doll.size / 2, unit: doll.size / 200 };
+  });
+})();
 
 /** Distances in drawing units of the doll being opened. */
 const SEAT = 8; // floor thickness the inner doll stands on
@@ -169,7 +182,11 @@ export function DollNest({
   return (
     <div ref={nestRef} className={`doll-nest ${dancing ? "dancing" : ""} ${still ? "still" : ""} ${className}`} aria-hidden="true">
       {DOLLS.map((doll, index) => (
-        <span key={index} className="doll-slot" style={{ "--size": `${doll.size}%`, "--i": index } as CSSProperties}>
+        <span
+          key={index}
+          className="doll-slot"
+          style={{ "--size": `${doll.size}%`, "--i": index, marginLeft: `${doll.margin}%` } as CSSProperties}
+        >
           <svg className="doll-rim" viewBox="0 14 200 276" focusable="false">
             <ellipse cx="100" cy="166" rx="74" ry="9" fill="#0b0d0f" stroke="#e0b35a" strokeWidth="1.5" />
           </svg>

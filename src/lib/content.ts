@@ -63,13 +63,6 @@ export const PICTIONARY_ROUNDS = 7;
 
 export const ROUND2_GAMES: Round2Game[] = [
   {
-    id: "pictures",
-    title: "Picture order",
-    rules: "Put Matt's pictures in order. You have 2 minutes.",
-    scoring: "accuracy",
-    timerSeconds: 120,
-  },
-  {
     id: "dice",
     title: "Dice roll relay",
     rules: "Each player rolls 5 dice until they all match, then passes to the next player. First group done wins.",
@@ -95,6 +88,13 @@ export const ROUND2_GAMES: Round2Game[] = [
     title: "Candycane drop",
     rules: "Two players drop a candycane into a bottle. You have 2 minutes. The most drops wins.",
     scoring: "winners",
+    timerSeconds: 120,
+  },
+  {
+    id: "pictures",
+    title: "Picture order",
+    rules: "Put Matt's pictures in order. You have 2 minutes.",
+    scoring: "accuracy",
     timerSeconds: 120,
   },
 ];

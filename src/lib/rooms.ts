@@ -38,7 +38,6 @@ import {
   huntPickCount,
   idleTimer,
   phaseTimerSeconds,
-  runningTimer,
   timerWrite,
   pairKey,
   pickHandshakeQuestion,
@@ -500,7 +499,7 @@ export async function startRound(code: string) {
     [`rooms/${code}/active`]: null,
     [`rooms/${code}/gameIndex`]: 0,
     [`rooms/${code}/round2`]: null,
-    [`rooms/${code}/timer`]: timerWrite(runningTimer(ROUND1_TIMER_SECONDS)),
+    [`rooms/${code}/timer`]: timerWrite(idleTimer(ROUND1_TIMER_SECONDS)),
     [`rooms/${code}/danceDone`]: null,
     [`rooms/${code}/huntOpen`]: null,
   };
@@ -1004,6 +1003,35 @@ export async function markDanceDone(code: string) {
     dancePlaying: null,
     prompt: DANCE_SELECT_PROMPT,
   });
+}
+
+export async function resetDance(code: string) {
+  const room = await readRoom(code);
+  if (room.phase !== "round2") throw new Error("The dance can only start over during round 2.");
+  const players = registeredPlayers(room);
+  const updates: Record<string, unknown> = {
+    [`rooms/${code}/danceDone`]: null,
+    [`rooms/${code}/dancePlaying`]: null,
+    [`rooms/${code}/prompt`]: PHASE_PROMPTS.round2,
+  };
+  for (const player of players) {
+    updates[`rooms/${code}/players/${player.uid}/danceMarks`] = null;
+    const secret = await readSecret(code, player.uid);
+    for (const targetUid of Object.keys(secret?.checks ?? {})) {
+      if (!contacted(room, player.uid, targetUid)) {
+        updates[`secrets/${code}/agents/${player.uid}/checks/${targetUid}`] = null;
+      }
+    }
+    const pending = secret?.pendingIntel;
+    if (pending?.kind === "check" && pending.target && !contacted(room, player.uid, pending.target)) {
+      updates[`secrets/${code}/agents/${player.uid}/pendingIntel`] = null;
+    }
+    for (const target of players) {
+      if (target.uid === player.uid || contacted(room, player.uid, target.uid)) continue;
+      updates[`proofs/${code}/seen/${player.uid}/${target.uid}`] = null;
+    }
+  }
+  await update(ref(database()), updates);
 }
 
 export async function setDancePlaying(code: string, playing: boolean) {
