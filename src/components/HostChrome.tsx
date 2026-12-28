@@ -218,6 +218,52 @@ export function ConfirmDialog({
 }
 
 type Fit = { cols: number; tile: number; cell: number; gap: number; lines: number; font: number };
+type NameFit = { cols: number; gap: number; font: number };
+
+let nameMeasure: CanvasRenderingContext2D | null | undefined;
+
+function measureName(text: string, fontPx: number): number {
+  if (nameMeasure === undefined) {
+    nameMeasure = document.createElement("canvas").getContext("2d");
+  }
+  if (!nameMeasure) return text.length * fontPx * 0.62;
+  nameMeasure.font = `650 ${fontPx}px "Golos Text Variable", "Segoe UI", sans-serif`;
+  return nameMeasure.measureText(text).width;
+}
+
+function fitNames(width: number, height: number, names: string[]): NameFit {
+  const count = names.length;
+  const gap = count > 20 ? 8 : 12;
+  const padX = 18;
+  const longest = names.reduce((best, name) => (name.length > best.length ? name : best), "");
+  let best: NameFit = { cols: 1, gap, font: 16 };
+  if (count === 0 || width <= 0 || height <= 0) return best;
+
+  for (let cols = 1; cols <= count; cols += 1) {
+    const rows = Math.ceil(count / cols);
+    const cellW = (width - gap * (cols - 1)) / cols;
+    const cellH = (height - gap * (rows - 1)) / rows;
+    if (cellW < 96 || cellH < 28) continue;
+
+    let lo = 16;
+    let hi = Math.min(64, Math.floor(cellH * 0.62));
+    let font = 16;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const fits = measureName(longest, mid) + padX * 2 <= cellW && mid * 1.2 + 10 <= cellH;
+      if (fits) {
+        font = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (font > best.font || (font === best.font && cols < best.cols)) {
+      best = { cols, gap, font };
+    }
+  }
+  return best;
+}
 
 function fitTiles(width: number, height: number, count: number, max: number, fixedLines?: number): Fit {
   const fontCap = fixedLines ? 22 : 16;
@@ -271,6 +317,36 @@ export function useTileFit(count: number, max: number, lines?: number) {
         "--cell": `${fit.cell}px`,
         "--gap": `${fit.gap}px`,
         "--lines": fit.lines,
+        "--font": `${fit.font}px`,
+      } as CSSProperties)
+    : undefined;
+  return { ref, style };
+}
+
+/** Sizes unused spy names so every one stays on screen and as large as it can. */
+export function useNameFit(names: string[]) {
+  const ref = useRef<HTMLUListElement>(null);
+  const [fit, setFit] = useState<NameFit | null>(null);
+  const key = names.join("\n");
+
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box || names.length === 0) return undefined;
+    const measure = () => {
+      const next = fitNames(box.clientWidth, box.clientHeight, names);
+      setFit((prev) => (prev && prev.cols === next.cols && prev.gap === next.gap && prev.font === next.font ? prev : next));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    void document.fonts?.ready.then(measure);
+    return () => observer.disconnect();
+  }, [key]);
+
+  const style = fit
+    ? ({
+        "--cols": fit.cols,
+        "--gap": `${fit.gap}px`,
         "--font": `${fit.font}px`,
       } as CSSProperties)
     : undefined;

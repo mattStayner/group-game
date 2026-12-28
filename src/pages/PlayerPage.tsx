@@ -22,11 +22,9 @@ import {
   currentPictionaryIndex,
   currentRound2Game,
   danceMatched,
-  groupNumberFor,
   handshakeTarget,
   huntPickCount,
   pictionaryRoundCount,
-  sameTeam,
   teamIdFor,
   teamMemberIds,
 } from "../lib/game";
@@ -140,34 +138,25 @@ type PickStatus = { label: string; tone: "waiting" | "spy" | "double" };
 function HuntFlow({
   players,
   doubleCount,
-  huntIndex,
   huntPicks,
   busy,
   onPick,
-  onBack,
-  onForward,
   onSubmit,
 }: {
   players: ConnectedPlayer[];
   doubleCount: number;
-  huntIndex: number;
   huntPicks: string[];
   busy: boolean;
   onPick: (picked: string) => void;
-  onBack: () => void;
-  onForward: () => void;
   onSubmit: () => void;
 }) {
   const needed = huntPickCount(doubleCount, players.length);
-  const lastVote = huntIndex >= needed - 1;
-  const picked = huntPicks[huntIndex];
-  const allPicked = huntPicks.filter(Boolean).length === needed;
-  const taken = huntPicks.filter((uid, index) => Boolean(uid) && index !== huntIndex);
+  const allPicked = huntPicks.length === needed;
 
   return (
     <>
       <p className="muted">
-        {needed === 1 ? "Double agent" : `Double agent ${huntIndex + 1} of ${needed}`}
+        {VOTE_STEPS} of {VOTE_STEPS}
       </p>
       <div className="vote-progress" aria-hidden="true">
         {VOTE_CATEGORIES.map((item) => (
@@ -179,25 +168,17 @@ function HuntFlow({
       </div>
       <h1 data-testid="player-prompt">{huntCountLine(needed)}</h1>
       <p className="muted" data-testid="hunt-vote-prompt">
-        {huntNamePrompt(needed, huntIndex)}
+        {huntNamePrompt(needed)}
+      </p>
+      <p className="muted" data-testid="hunt-pick-count">
+        {huntPicks.length} of {needed} marked
       </p>
       <DossierPick
         players={players}
-        selected={picked ? [picked] : []}
-        disabledUids={taken}
+        selected={huntPicks}
         onPick={onPick}
       />
-      {huntIndex > 0 ? (
-        <button type="button" className="secondary" onClick={onBack}>
-          Previous
-        </button>
-      ) : null}
-      {!lastVote && picked ? (
-        <button type="button" className="secondary" onClick={onForward}>
-          Next
-        </button>
-      ) : null}
-      {lastVote ? (
+      <div className="hunt-actions">
         <button
           type="button"
           data-testid="lock-guesses"
@@ -206,7 +187,7 @@ function HuntFlow({
         >
           Lock guesses
         </button>
-      ) : null}
+      </div>
     </>
   );
 }
@@ -279,26 +260,15 @@ function GroupCard({
   );
 }
 
-function teamStatusLabel(room: Room, uid: string | null, targetUid: string): string | null {
-  if (!uid || !room.teams) return null;
-  const groupNumber = groupNumberFor(room.teams, targetUid);
-  if (groupNumber === null) return null;
-  return sameTeam(room.teams, uid, targetUid)
-    ? `On your team · Group ${groupNumber}`
-    : `Not on your team · Group ${groupNumber}`;
-}
-
 function IntelDialog({
   secret,
   players,
-  room,
   uid,
   busy,
   onDismiss,
 }: {
   secret: AgentSecret | null;
   players: ConnectedPlayer[];
-  room: Room;
   uid: string | null;
   busy: boolean;
   onDismiss: () => Promise<void>;
@@ -327,22 +297,26 @@ function IntelDialog({
     >
       <h2 id="intel-title">{pending?.kind === "loyal" ? "Loyal agent intel" : "File updated"}</h2>
       {pending?.kind === "loyal" ? (
-        <p className="done-card">
-          Mark these loyal agents in your book:{" "}
-          {names.map((uid) => players.find((player) => player.uid === uid)?.name ?? "Unknown").join(", ")}
-        </p>
+        <>
+          <p className="done-card">Mark these loyal agents in your book:</p>
+          <ul className="intel-names">
+            {names.map((targetUid) => (
+              <li key={targetUid}>
+                {players.find((player) => player.uid === targetUid)?.name ?? "Unknown"}
+              </li>
+            ))}
+          </ul>
+        </>
       ) : (
         <ul className="intel-list">
           {names.map((targetUid) => {
             const player = players.find((item) => item.uid === targetUid);
             const role = secret?.checks?.[targetUid] ?? pending?.role;
-            const teamLabel = teamStatusLabel(room, uid, targetUid);
             return (
               <li key={targetUid}>
                 <strong>{player?.name ?? "That agent"}</strong>
                 {": "}
                 {role === "double" ? "double agent" : "loyal spy"}
-                {teamLabel ? <p className="muted">{teamLabel}</p> : null}
               </li>
             );
           })}
@@ -455,7 +429,6 @@ function RoundOne({
                 const alreadyAsked = Boolean(asked[player.uid] || contacted(room, uid, player.uid));
                 const targetBusy = Boolean(handshakeTarget(room, player.uid) || room.active?.[player.uid]);
                 const role = alreadyAsked ? checks[player.uid] : undefined;
-                const teamLabel = role ? teamStatusLabel(room, uid, player.uid) : null;
                 return (
                   <li key={player.uid} className="mission">
                     <img src={player.photo} alt="" />
@@ -472,7 +445,6 @@ function RoundOne({
                               {role === "double" ? "Double agent" : "Loyal spy"}
                             </small>
                           ) : null}
-                          {teamLabel ? <p className="muted">{teamLabel}</p> : null}
                         </>
                       ) : (
                         <button
@@ -606,7 +578,6 @@ export function PlayerPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [huntPicks, setHuntPicks] = useState<string[]>([]);
-  const [huntIndex, setHuntIndex] = useState(0);
   const danceQueue = useRef<Promise<void>>(Promise.resolve());
   const [votes, setVotes] = useState<PlayerVotes>({});
   const [voteIndex, setVoteIndex] = useState(0);
@@ -746,13 +717,12 @@ export function PlayerPage() {
   }, []);
 
   const voteStage =
-    phase !== "vote" ? null : me?.huntGuesses ? "done" : me?.votes ? "hunt" : "categories";
+    phase !== "vote" ? null : me?.huntGuesses && Object.keys(me.huntGuesses).length > 0 ? "done" : me?.votes ? "hunt" : "categories";
 
   useEffect(() => {
     if (phase !== "vote") {
       if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
       setVoteIndex(0);
-      setHuntIndex(0);
       setHuntPicks([]);
     }
   }, [phase]);
@@ -806,7 +776,7 @@ export function PlayerPage() {
   }, [session, room, uid, phase, me?.danceMarks, secret?.checks]);
 
   useEffect(() => {
-    if (!session || phase !== "round2" || !secret?.pendingIntel) return;
+    if (!session || (phase !== "round2" && phase !== "vote") || !secret?.pendingIntel) return;
     void dismissIntel(session.code).catch((err: unknown) => {
       setError(describeError(err));
     });
@@ -1095,37 +1065,17 @@ export function PlayerPage() {
           <HuntFlow
             players={players}
             doubleCount={huntNeeded}
-            huntIndex={Math.min(huntIndex, huntNeeded - 1)}
             huntPicks={huntPicks}
             busy={busy}
             onPick={(picked) => {
-              const slot = Math.min(huntIndex, huntNeeded - 1);
               setHuntPicks((current) => {
-                const next = current.slice();
-                if (next[slot] === picked) {
-                  next[slot] = "";
-                  return next;
-                }
-                next[slot] = picked;
-                return next;
+                if (current.includes(picked)) return current.filter((uid) => uid !== picked);
+                if (current.length >= huntNeeded) return current;
+                return [...current, picked];
               });
-              if (huntPicks[slot] === picked) return;
-              if (slot >= huntNeeded - 1) return;
-              if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
-              voteAdvanceTimer.current = window.setTimeout(() => {
-                setHuntIndex((current) => (current === slot ? Math.min(current + 1, huntNeeded - 1) : current));
-              }, 420);
-            }}
-            onBack={() => {
-              if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
-              setHuntIndex((current) => Math.max(0, current - 1));
-            }}
-            onForward={() => {
-              if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
-              setHuntIndex((current) => Math.min(current + 1, huntNeeded - 1));
             }}
             onSubmit={() =>
-              void run(() => submitHuntGuesses(session.code, huntPicks.filter(Boolean)))
+              void run(() => submitHuntGuesses(session.code, huntPicks))
             }
           />
         </section>
@@ -1164,7 +1114,6 @@ export function PlayerPage() {
         <IntelDialog
           secret={secret}
           players={players}
-          room={room}
           uid={uid}
           busy={busy}
           onDismiss={() => run(() => dismissIntel(session.code))}

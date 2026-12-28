@@ -209,9 +209,9 @@ export function huntCountLine(doubleCount: number): string {
   return doubleCount === 1 ? "There is 1 double agent." : `There are ${doubleCount} double agents.`;
 }
 
-export function huntNamePrompt(doubleCount: number, voteIndex = 0): string {
+export function huntNamePrompt(doubleCount: number): string {
   if (doubleCount === 1) return "Name the double agent";
-  return `Name double agent ${voteIndex + 1} of ${doubleCount}`;
+  return `Name the ${doubleCount} double agents`;
 }
 
 export function huntPrompt(doubleCount: number): string {
@@ -221,7 +221,7 @@ export function huntPrompt(doubleCount: number): string {
 export function round1HostBrief(doubleCount: number): string {
   const agents =
     doubleCount === 1 ? "the double agent" : `one of the ${doubleCount} double agents`;
-  return `Talk to other spies. Both of you answer the same question. After each conversation, you find out whether that person is ${agents}, and whether they are on your team. Mark it in your book.`;
+  return `Talk to other spies. Both of you answer the same question. After each conversation, you find out whether that person is ${agents}. Mark it in your book.`;
 }
 
 export const DANCE_SELECT_PROMPT = "Select the spies you danced with";

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import QRCode from "qrcode";
-import { ConfirmDialog, HostDialog, HostMenu, useTileFit, type ConfirmPrompt } from "../components/HostChrome";
+import { ConfirmDialog, HostDialog, HostMenu, useNameFit, useTileFit, type ConfirmPrompt } from "../components/HostChrome";
 import { DanceMusic } from "../components/DanceMusic";
 import { DollNest } from "../components/DollNest";
 import { MissionMusic } from "../components/MissionMusic";
@@ -138,6 +138,7 @@ function MissionBriefing({ doubleCount }: { doubleCount: number }) {
 
 function UnusedNamesBoard({ players }: { players: ConnectedPlayer[] }) {
   const unused = unusedBookNames(players);
+  const { ref, style } = useNameFit(unused);
   return (
     <div className="unused-names" data-testid="unused-names">
       <h1 className="tv-prompt" data-testid="host-prompt">
@@ -149,7 +150,7 @@ function UnusedNamesBoard({ players }: { players: ConnectedPlayer[] }) {
           : "Nobody needs to cross names off."}
       </p>
       {unused.length ? (
-        <ul className="unused-name-list">
+        <ul className="unused-name-list" ref={ref} style={style}>
           {unused.map((name) => (
             <li key={name}>{name}</li>
           ))}

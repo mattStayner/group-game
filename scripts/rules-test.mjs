@@ -109,7 +109,7 @@ try {
       status: "live",
       phase: "round1",
       round: 1,
-      prompt: "Talk to other spies. After each conversation, you find out whether that person is the double agent, and whether they are on your team. Mark it in your book.",
+      prompt: "Talk to other spies. After each conversation, you find out whether that person is the double agent. Mark it in your book.",
       doubleCount: 1,
     })),
   );
