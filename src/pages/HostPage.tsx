@@ -7,7 +7,7 @@ import { MissionMusic } from "../components/MissionMusic";
 import { Matryoshka } from "../components/Matryoshka";
 import { PhaseCurtain } from "../components/PhaseCurtain";
 import { HostBombTimer } from "../components/HostBombTimer";
-import { AWARD_SHOWS, GAME_TITLE, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GAMES, THANK_YOU_MESSAGE, round1HostBrief, round2HostDanceBrief, round2SelectBrief } from "../lib/content";
+import { AWARD_SHOWS, GAME_TITLE, PHASE_PROMPTS, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GAMES, THANK_YOU_MESSAGE, VOTE_CATEGORIES, missionBriefing, round1HostBrief, round2HostDanceBrief, round2SelectBrief } from "../lib/content";
 import { emulatorMode } from "../lib/firebase";
 import {
   accuracyNames,
@@ -27,6 +27,7 @@ import {
   teamIdsOf,
   timerInPlay,
 } from "../lib/game";
+import { compressSelfie } from "../lib/photo";
 import {
   claimHostRoom,
   clearRound2Places,
@@ -45,6 +46,7 @@ import {
   removeLobbyPlayer,
   resetDance,
   setDancePlaying,
+  setPlayerPhoto,
   startRound,
   toggleRound2WinnerTeam,
 } from "../lib/rooms";
@@ -64,22 +66,24 @@ function awardPauseMs(step: number): number {
 function phaseLabel(room: Room | null): string {
   const phase = room?.phase ?? "lobby";
   if (phase === "lobby") return "Lobby";
+  if (phase === "briefing") return "Mission briefing";
   if (phase === "round1") return "Spy Talk";
   if (phase === "round2") return room?.danceDone ? "Round 2 · Dance partners" : "Round 2 · Sasha dance";
   if (phase === "round3") return "Round 3 · Group games";
   if (phase === "reveal") return "Reveal";
-  if (phase === "vote") return room?.huntOpen ? "Name the double agents" : "Vote";
+  if (phase === "vote") return "Vote";
   if (phase === "awards") return "Awards";
   return "Ended";
 }
 
 function nextStepLabel(room: Room): string {
+  if (room.phase === "briefing") return "Spy Talk";
   if (room.phase === "round1") return "Round 2 · Sasha dance";
   if (room.phase === "round2") return "Round 3 · Group games";
   if (room.phase === "round3") {
     return ROUND2_GAMES[(room.gameIndex ?? 0) + 1]?.title ?? "voting";
   }
-  if (room.phase === "vote") return room.huntOpen ? "the double agent reveal" : "naming the double agents";
+  if (room.phase === "vote") return "the double agent reveal";
   if (room.phase === "reveal") return "the awards";
   return "the next round";
 }
@@ -89,6 +93,42 @@ function scoreButtonLabel(room: Room, game: Round2Game): string {
   if (game.scoring === "places") return "Mark finish order";
   if (game.scoring === "winners") return "Pick the winning group";
   return room.round2?.[game.id]?.pictionaryRoundGranted ? "Go to the next artist" : "Pick who guessed right";
+}
+
+function MissionBriefing({ doubleCount }: { doubleCount: number }) {
+  const briefing = missionBriefing(doubleCount);
+  return (
+    <div className="briefing" data-testid="mission-briefing">
+      <div className="briefing-copy">
+        <h1 className="tv-prompt" data-testid="host-prompt">{briefing.setup}</h1>
+        <p className="briefing-secret">{briefing.secret}</p>
+        <div className="clue-card briefing-mission">
+          <p className="kicker">Your mission</p>
+          <p>{briefing.mission}</p>
+        </div>
+        <div className="briefing-notes">
+          <section>
+            <h2>Keep your book</h2>
+            <p>{briefing.book}</p>
+          </section>
+          <section>
+            <h2>Awards</h2>
+            <p>Stay in character all night. Everyone votes on:</p>
+            <ul className="briefing-awards">
+              {VOTE_CATEGORIES.map((category) => (
+                <li key={category.id}>
+                  <span aria-hidden="true">{category.emoji}</span> {category.label}
+                </li>
+              ))}
+            </ul>
+          </section>
+        </div>
+      </div>
+      <div className="tv-art briefing-art">
+        <DollNest />
+      </div>
+    </div>
+  );
 }
 
 function GroupBoard({ room, players }: { room: Room; players: ConnectedPlayer[] }) {
@@ -121,10 +161,12 @@ function FittedDossiers({ players, max }: { players: ConnectedPlayer[]; max: num
 function DossierGrid({
   players,
   onRemove,
+  onPhoto,
   busy = false,
 }: {
   players: ConnectedPlayer[];
   onRemove?: (player: ConnectedPlayer) => void;
+  onPhoto?: (player: ConnectedPlayer) => void;
   busy?: boolean;
 }) {
   if (players.length === 0) return <p className="muted">Waiting for agents to register.</p>;
@@ -132,21 +174,42 @@ function DossierGrid({
     <ul className="dossier-grid" data-testid="player-list">
       {players.map((player) => (
         <li key={player.uid} className={player.connected ? "dossier" : "dossier offline"}>
-          <img src={player.photo} alt="" />
+          {onPhoto || onRemove ? (
+            <div className="dossier-avatar">
+              {onPhoto ? (
+                <button
+                  type="button"
+                  className="dossier-photo"
+                  data-testid={`photo-${player.uid}`}
+                  aria-label={`Upload selfie for ${player.name}`}
+                  title="Upload selfie"
+                  disabled={busy}
+                  onClick={() => onPhoto(player)}
+                >
+                  <img src={player.photo} alt="" />
+                </button>
+              ) : (
+                <img src={player.photo} alt="" />
+              )}
+              {onRemove ? (
+                <button
+                  type="button"
+                  className="dossier-remove"
+                  data-testid={`remove-${player.uid}`}
+                  aria-label={`Remove ${player.name}`}
+                  title="Remove"
+                  disabled={busy}
+                  onClick={() => onRemove(player)}
+                >
+                  ×
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <img src={player.photo} alt="" />
+          )}
           <p title={player.name}>{player.name}</p>
           {player.connected ? null : <span className="offline-label">Offline</span>}
-          {onRemove ? (
-            <button
-              type="button"
-              className="secondary"
-              data-testid={`remove-${player.uid}`}
-              aria-label={`Remove ${player.name}`}
-              disabled={busy}
-              onClick={() => onRemove(player)}
-            >
-              Remove
-            </button>
-          ) : null}
         </li>
       ))}
     </ul>
@@ -245,7 +308,6 @@ export function HostPage() {
   const [code, setCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [awardStep, setAwardStep] = useState(0);
   const [awardAutoPlay, setAwardAutoPlay] = useState(true);
@@ -255,6 +317,8 @@ export function HostPage() {
   const [panel, setPanel] = useState<"players" | "scoring" | null>(null);
   const [confirm, setConfirm] = useState<ConfirmPrompt | null>(null);
   const { room, error: roomError } = useRoom(code);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const photoTargetRef = useRef<string | null>(null);
   const roomRef = useRef(room);
   useEffect(() => {
     roomRef.current = room;
@@ -365,7 +429,7 @@ export function HostPage() {
   useEffect(() => {
     setPanel(null);
     setConfirm(null);
-  }, [code, phase, room?.gameIndex, room?.huntOpen]);
+  }, [code, phase, room?.gameIndex]);
 
   useEffect(() => {
     if (!scoringReady) setPanel((current) => (current === "scoring" ? null : current));
@@ -391,16 +455,6 @@ export function HostPage() {
       label: "End game",
       run: () => run(() => endRoom(code)),
     });
-  }
-
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(joinUrl);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
   }
 
   function goToAward(step: number, autoPlay: boolean) {
@@ -443,7 +497,7 @@ export function HostPage() {
         <p className="brand"><Matryoshka />{GAME_TITLE}</p>
         <p className="role">Host TV</p>
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
-        {code ? <MissionMusic playing={Boolean(room) && (phase === "lobby" || clockCounting)} /> : null}
+        {code ? <MissionMusic playing={Boolean(room) && (phase === "lobby" || phase === "briefing" || clockCounting)} /> : null}
         {code ? (
           <HostMenu open={menuOpen} onOpenChange={setMenuOpen}>
             {phase !== "lobby" ? (
@@ -462,7 +516,7 @@ export function HostPage() {
                 onClick={() =>
                   setConfirm({
                     title: "Start the game?",
-                    detail: "This closes the lobby and starts round 1.",
+                    detail: "This closes the lobby and shows the mission briefing.",
                     label: "Start game",
                     run: () => run(() => startRound(code)),
                   })
@@ -589,28 +643,24 @@ export function HostPage() {
           <section key={phase} className={`panel stage tv-stage tv-${phase}`}>
             {phase === "lobby" ? (
               <div className="lobby-stage">
-                <div className="lobby-join">
-                  <p className="kicker">Room code</p>
-                  <h1 className="room-code" data-testid="room-code">{code}</h1>
-                  <p className="join-line">
-                    Agents open{" "}
-                    <a href={joinUrl}>{joinUrl.replace(/^https?:\/\//, "")}</a>
-                  </p>
-                  <div className="lobby-qr">
+                <div className="lobby-brief">
+                  <h1 className="sr-only" data-testid="room-code">{code}</h1>
+                  <div className="lobby-scan">
                     {qrUrl ? <img className="qr" src={qrUrl} alt={`QR code to join room ${code}`} /> : null}
-                    <div>
-                      <p className="phase" data-testid="host-phase">{phaseLabel(room)}</p>
-                      <p className="prompt" data-testid="host-prompt">{room?.prompt}</p>
-                      <button type="button" className="secondary" onClick={() => void copyLink()}>
-                        {copied ? "Copied" : "Copy join link"}
-                      </button>
-                    </div>
+                  </div>
+                  <div className="lobby-copy">
+                    <p className="phase" data-testid="host-phase">{phaseLabel(room)}</p>
+                    <p className="prompt" data-testid="host-prompt">{PHASE_PROMPTS.lobby}</p>
+                    <p className="join-line">
+                      Agents open{" "}
+                      <a href={joinUrl}>{joinUrl.replace(/^https?:\/\//, "")}</a>
+                    </p>
+                    <p className="stamp" lang="ru">Совершенно секретно</p>
                   </div>
                   <div className="lobby-art">
                     <div className="tv-art">
                       <DollNest />
                     </div>
-                    <p className="stamp" lang="ru">Совершенно секретно</p>
                   </div>
                 </div>
                 <div className="lobby-players">
@@ -619,7 +669,7 @@ export function HostPage() {
                     <p className="muted">{liveCount} phones connected</p>
                     <p className="count" data-testid="player-count">{players.length}</p>
                   </div>
-                  <FittedDossiers players={players} max={140} />
+                  <FittedDossiers players={players} max={168} />
                 </div>
               </div>
             ) : phase === "awards" ? (
@@ -628,6 +678,11 @@ export function HostPage() {
                 <h1 className="tv-prompt" data-testid="host-prompt">
                   {awardShowAt(awardStep).show.emoji} {awardShowAt(awardStep).show.title}
                 </h1>
+              </>
+            ) : phase === "briefing" ? (
+              <>
+                <p className="kicker" data-testid="host-phase">{phaseLabel(room)}</p>
+                <MissionBriefing doubleCount={room?.doubleCount ?? 1} />
               </>
             ) : phase === "round1" ? (
               <>
@@ -644,6 +699,12 @@ export function HostPage() {
             {room?.doubleCount && !clockLive && phase === "vote" ? (
               <p className="done-card" data-testid="double-count">
                 {room.doubleCount === 1 ? "1 double agent is hiding" : `${room.doubleCount} double agents are hiding`}
+              </p>
+            ) : null}
+
+            {phase === "vote" ? (
+              <p className="muted" data-testid="vote-count">
+                {players.filter((player) => Object.keys(player.huntGuesses).length > 0).length} of {players.length} finished voting
               </p>
             ) : null}
 
@@ -766,7 +827,17 @@ export function HostPage() {
             className="players-dialog"
             testId="players-dialog"
           >
+            <div className="players-rejoin">
+              <p className="join-line">
+                Agents open{" "}
+                <a href={joinUrl}>{joinUrl.replace(/^https?:\/\//, "")}</a>
+              </p>
+              {qrUrl ? <img className="qr" src={qrUrl} alt={`QR code to join room ${code}`} /> : null}
+            </div>
             <p className="muted">{liveCount} phones connected</p>
+            {phase !== "ended" && players.length > 0 ? (
+              <p className="muted">Click an agent's photo to upload a new selfie.</p>
+            ) : null}
             {phase === "lobby" ? (
               <p className="muted">Remove a dossier if someone registered twice or picked the wrong name.</p>
             ) : null}
@@ -774,6 +845,14 @@ export function HostPage() {
             <DossierGrid
               players={players}
               busy={busy}
+              onPhoto={
+                phase !== "ended"
+                  ? (player) => {
+                      photoTargetRef.current = player.uid;
+                      photoInputRef.current?.click();
+                    }
+                  : undefined
+              }
               onRemove={
                 phase === "lobby"
                   ? (player) =>
@@ -787,6 +866,25 @@ export function HostPage() {
               }
             />
           </HostDialog>
+          {/* Kept outside the dialog: cancelling a file picker fires a bubbling cancel event that would close it. */}
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            data-testid="host-selfie-input"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              const uid = photoTargetRef.current;
+              photoTargetRef.current = null;
+              if (!file || !uid) return;
+              void run(async () => {
+                if (!file.type.startsWith("image/")) throw new Error("Pick an image file for the selfie.");
+                await setPlayerPhoto(code, uid, await compressSelfie(file));
+              });
+            }}
+          />
 
           {scoringReady && room && game ? (
             <HostDialog

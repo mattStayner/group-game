@@ -8,7 +8,7 @@ export const THANK_YOU_MESSAGE =
 export const PLAYER_MAX = 44;
 export const GROUP_COUNT = 6;
 export const DANCE_PARTNER_MAX = 6;
-export const ROUND1_TIMER_SECONDS = 600;
+export const ROUND1_TIMER_SECONDS = 300;
 export const NAME_MAX = 24;
 export const PHOTO_MAX_CHARS = 50000;
 
@@ -107,7 +107,7 @@ export const VOTE_CATEGORIES: {
 }[] = [
   { id: "dressed", label: "Best dressed spy", prompt: "Who is the best dressed spy?", emoji: "👔" },
   { id: "actor", label: "Best actor", prompt: "Who is the best actor?", emoji: "🎭" },
-  { id: "cover", label: "Most likely to blow their cover", prompt: "Who is most likely to blow their cover?", emoji: "💥" },
+  { id: "cover", label: "Most talented spy", prompt: "Who is the most talented spy?", emoji: "😎" },
 ];
 
 export const HUNT_VOTE = {
@@ -125,7 +125,7 @@ export const AWARD_SHOWS: {
 }[] = [
   { id: "dressed", title: "Best dressed spy", emoji: "👔" },
   { id: "actor", title: "Best actor", emoji: "🎭" },
-  { id: "cover", title: "Most likely to blow their cover", emoji: "💥" },
+  { id: "cover", title: "Most talented spy", emoji: "😎" },
   { id: "hunters", title: "Top double-agent hunters", emoji: "🕵️" },
 ];
 
@@ -138,9 +138,9 @@ export const PODIUM_PLACES: { place: 1 | 2 | 3; label: string; emoji: string }[]
 export const ICEBREAKERS = [
   "If you had an animal code name, what would it be and why?",
   "How would you sneak a birthday cake past security?",
-  "If this were a chase scene, what would you ride?",
+  "If you were in a chase scene, what would you ride and why?",
   "What snack would you pack for a stakeout?",
-  "Teach me your secret handshake.",
+  "Show off your secret handshake.",
   "If you could have any spy gadget, what would it be and why?",
   "What is your interrogation tactic?",
   "How can you tell when a double agent is lying?",
@@ -155,7 +155,8 @@ export const ICEBREAKERS = [
 ];
 
 export const PHASE_PROMPTS: Record<string, string> = {
-  lobby: "Pick a book name and take a selfie",
+  lobby: "Select a spy name from the table, then register that spy name in the app using this link.",
+  briefing: "Mission briefing",
   round1: "Pick a spy to talk to.",
   round2: "Sasha dance",
   round3: "Group games",
@@ -165,6 +166,26 @@ export const PHASE_PROMPTS: Record<string, string> = {
   ended: "That's the game",
 };
 
+export function missionBriefing(doubleCount: number) {
+  const one = doubleCount === 1;
+  return {
+    setup: one
+      ? "1 double agent has infiltrated the party."
+      : `${doubleCount} double agents have infiltrated the party.`,
+    secret: "Nobody knows their own role. You might be a double agent yourself.",
+    mission: one
+      ? "Find the double agent before the final vote."
+      : `Find ${doubleCount === 2 ? "both" : `all ${doubleCount}`} double agents before the final vote.`,
+    book: one
+      ? "Write down every clue in your book with the spy pen. You'll need it for the final vote, where the players who name the double agent win."
+      : "Write down every clue in your book with the spy pen. You'll need it for the final vote, where the players who name the most double agents win.",
+  };
+}
+
+export function huntNamePrompt(doubleCount: number | undefined): string {
+  return doubleCount === 1 ? "Name the double agent" : `Name the ${doubleCount ?? ""} double agents`.trim();
+}
+
 export function huntPrompt(doubleCount: number): string {
   return round1HostBrief(doubleCount);
 }
@@ -172,13 +193,13 @@ export function huntPrompt(doubleCount: number): string {
 export function round1HostBrief(doubleCount: number): string {
   const agents =
     doubleCount === 1 ? "the double agent" : `one of the ${doubleCount} double agents`;
-  return `Talk to other spies. After each conversation, you find out whether that person is ${agents}, and whether they are on your team. Mark it in your book.`;
+  return `Talk to other spies. Both of you answer the same question. After each conversation, you find out whether that person is ${agents}, and whether they are on your team. Mark it in your book.`;
 }
 
 export const DANCE_SELECT_PROMPT = "Select the spies you danced with";
 
 export function round2HostDanceBrief(): string {
-  return "Play the Sasha track. Dance with other spies. For each person you dance with, you find out if they are a spy.";
+  return "Dance with other spies. Remeber who you dance with. At the end, you will find out if they are a double agent or not.";
 }
 
 export function round2SelectBrief(): string {

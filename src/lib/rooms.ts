@@ -26,6 +26,7 @@ import {
   accuracyNames,
   assignRoles,
   assignTeams,
+  bothAnswered,
   buildResults,
   canonicalBookName,
   contacted,
@@ -184,7 +185,7 @@ export function cleanCode(code: string): string {
 export function cleanName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed || trimmed.length > NAME_MAX) {
-    throw new Error(`Use a cover name between 1 and ${NAME_MAX} characters.`);
+    throw new Error(`Use a spy name between 1 and ${NAME_MAX} characters.`);
   }
   const bookName = canonicalBookName(trimmed);
   if (!bookName) throw new Error("Pick a name from the spy book.");
@@ -388,7 +389,7 @@ export async function joinRoom(code: string, name: string, photo?: string | null
   const registered = registeredPlayers(room).filter((player) => player.uid !== user.uid);
   if (registered.length >= PLAYER_MAX) throw new Error("This room is full.");
   if (takenNames(room, user.uid).has(displayName.toLowerCase())) {
-    throw new Error("That cover name is taken. Pick another.");
+    throw new Error("That spy name is taken. Pick another.");
   }
   const playerRef = ref(database(), `rooms/${roomCode}/players/${user.uid}`);
   const player: PlayerRecord = {
@@ -397,7 +398,16 @@ export async function joinRoom(code: string, name: string, photo?: string | null
     connected: true,
     joinedAt: Date.now(),
   };
-  await set(playerRef, player);
+  const latestSnap = await get(ref(database(), `rooms/${roomCode}`));
+  const latest = latestSnap.val() as Room | null;
+  if (!latest || latest.phase !== "lobby") throw new Error("Registration is closed.");
+  try {
+    await set(playerRef, player);
+  } catch (error) {
+    const closedSnap = await get(ref(database(), `rooms/${roomCode}/phase`));
+    if (closedSnap.val() !== "lobby") throw new Error("Registration is closed.");
+    throw error;
+  }
   await ensureAgentCode(roomCode, user.uid);
   const disconnect = onDisconnect(playerRef);
   await disconnect.cancel().catch(() => undefined);
@@ -473,7 +483,10 @@ async function loadRoles(code: string, players: ConnectedPlayer[]): Promise<Reco
   const roles: Record<string, AgentRole> = {};
   await Promise.all(
     players.map(async (player) => {
-      roles[player.uid] = await readRole(code, player.uid);
+      const snap = await get(ref(database(), `secrets/${code}/agents/${player.uid}/role`));
+      const role = snap.val();
+      // A late lobby write can leave a dossier with no file. Skip it so intel can still go out.
+      if (role === "spy" || role === "double") roles[player.uid] = role;
     }),
   );
   return roles;
@@ -483,15 +496,19 @@ export async function startRound(code: string) {
   const roomSnap = await get(ref(database(), `rooms/${code}`));
   const room = roomSnap.val() as Room | null;
   if (!room) throw new Error("That room is gone.");
-  const players = registeredPlayers(room);
+  // Read again so a registration that landed during the first snapshot still gets a role.
+  const latestSnap = await get(ref(database(), `rooms/${code}`));
+  const latest = latestSnap.val() as Room | null;
+  if (!latest) throw new Error("That room is gone.");
+  const players = registeredPlayers(latest);
   if (players.length < 2) throw new Error("Need at least 2 registered actors to start.");
   const doubleCount = doubleCountFor(players.length);
   const assigned = assignRoles(players, doubleCount);
   const updates: Record<string, unknown> = {
     [`rooms/${code}/status`]: "live",
-    [`rooms/${code}/phase`]: "round1",
-    [`rooms/${code}/round`]: 1,
-    [`rooms/${code}/prompt`]: huntPrompt(doubleCount),
+    [`rooms/${code}/phase`]: "briefing",
+    [`rooms/${code}/round`]: 0,
+    [`rooms/${code}/prompt`]: PHASE_PROMPTS.briefing,
     [`rooms/${code}/doubleCount`]: doubleCount,
     [`rooms/${code}/teams`]: assignTeams(players),
     [`rooms/${code}/contacts`]: null,
@@ -499,7 +516,7 @@ export async function startRound(code: string) {
     [`rooms/${code}/active`]: null,
     [`rooms/${code}/gameIndex`]: 0,
     [`rooms/${code}/round2`]: null,
-    [`rooms/${code}/timer`]: timerWrite(idleTimer(ROUND1_TIMER_SECONDS)),
+    [`rooms/${code}/timer`]: null,
     [`rooms/${code}/danceDone`]: null,
     [`rooms/${code}/huntOpen`]: null,
   };
@@ -527,6 +544,7 @@ async function grantLoyalIntel(code: string, recipientUids: string[], count: num
   const roles = await loadRoles(code, players);
   const updates: Record<string, unknown> = {};
   for (const uid of recipientUids) {
+    if (!roles[uid]) continue;
     const secret = await readSecret(code, uid);
     const names = pickLoyalNames(uid, count, players, roles, secret);
     if (names.length === 0) continue;
@@ -746,13 +764,18 @@ export async function endGameTimer(code: string, early = false) {
   });
 }
 
-function huntNamePrompt(doubleCount: number | undefined): string {
-  return doubleCount === 1 ? "Name the double agent" : `Name the ${doubleCount ?? ""} double agents`.trim();
-}
-
 export async function nextPhase(code: string, room: Room) {
   const phase = room.phase;
   const players = registeredPlayers(room);
+  if (phase === "briefing") {
+    return update(ref(database(), `rooms/${code}`), {
+      status: "live",
+      phase: "round1",
+      round: 1,
+      prompt: huntPrompt(room.doubleCount ?? 1),
+      timer: timerWrite(idleTimer(ROUND1_TIMER_SECONDS)),
+    });
+  }
   if (phase === "round1") {
     await set(ref(database(), `rooms/${code}/timer`), null);
     return update(ref(database(), `rooms/${code}`), {
@@ -788,12 +811,6 @@ export async function nextPhase(code: string, room: Room) {
     });
   }
   if (phase === "vote") {
-    if (!room.huntOpen) {
-      return update(ref(database(), `rooms/${code}`), {
-        huntOpen: true,
-        prompt: huntNamePrompt(room.doubleCount),
-      });
-    }
     const doubles = await loadDoubles(code, players);
     return update(ref(database(), `rooms/${code}`), {
       status: "live",
@@ -839,6 +856,20 @@ export async function removeLobbyPlayer(code: string, uid: string) {
   });
 }
 
+export async function setPlayerPhoto(code: string, uid: string, photo: string) {
+  const selfie = cleanPhoto(photo);
+  const room = await readRoom(code);
+  if (!room.players?.[uid]) throw new Error("That agent is no longer in the room.");
+  const updates: Record<string, string> = { [`players/${uid}/photo`]: selfie };
+  // The awards podium keeps its own copy of each winner's photo.
+  for (const [category, rows] of Object.entries(room.results ?? {})) {
+    for (const [index, row] of Object.entries(rows ?? {})) {
+      if ((row as { uid?: string } | null)?.uid === uid) updates[`results/${category}/${index}/photo`] = selfie;
+    }
+  }
+  await update(ref(database(), `rooms/${code}`), updates);
+}
+
 export async function clearStuckHandshakes(code: string) {
   const room = await readRoom(code);
   if (room.phase !== "round1") throw new Error("Conversations can only be cleared during round 1.");
@@ -867,6 +898,7 @@ export async function askAgent(code: string, targetUid: string) {
   if (user.uid === targetUid) throw new Error("Pick another agent.");
   const room = await readRoom(code);
   if (room.phase !== "round1") throw new Error("Round 1 is over.");
+  if (!room.timer?.running) throw new Error("Wait for the clock.");
   if (!room.players?.[user.uid] || !room.players?.[targetUid]) throw new Error("That agent is gone.");
   if (room.players[user.uid]?.asked?.[targetUid] || room.players[targetUid]?.asked?.[user.uid]) {
     throw new Error("You already asked them.");
@@ -938,17 +970,36 @@ export async function cancelAsk(code: string) {
   });
 }
 
+function conversationFor(room: Room, uid: string) {
+  const entry = Object.entries(room.handshakes ?? {}).find(
+    ([askeeUid, handshake]) => askeeUid === uid || handshake.from === uid,
+  );
+  if (!entry || entry[1].status !== "accepted") return null;
+  const [askeeUid, handshake] = entry;
+  return { askeeUid, handshake, partnerUid: askeeUid === uid ? handshake.from : askeeUid };
+}
+
 export async function leaveAsk(code: string) {
   const user = await ensureUser();
   const room = await readRoom(code);
   if (room.phase !== "round1") throw new Error("Round 1 is over.");
-  const handshake = room.handshakes?.[user.uid];
-  if (!handshake || handshake.status !== "accepted") throw new Error("No conversation to leave.");
+  const conversation = conversationFor(room, user.uid);
+  if (!conversation) throw new Error("No conversation to leave.");
   await update(ref(database()), {
-    [`rooms/${code}/handshakes/${user.uid}`]: null,
+    [`rooms/${code}/handshakes/${conversation.askeeUid}`]: null,
     [`rooms/${code}/active/${user.uid}`]: null,
-    [`rooms/${code}/active/${handshake.from}`]: null,
+    [`rooms/${code}/active/${conversation.partnerUid}`]: null,
   });
+}
+
+export async function confirmAnswer(code: string) {
+  const user = await ensureUser();
+  const room = await readRoom(code);
+  if (room.phase !== "round1") throw new Error("Round 1 is over.");
+  const conversation = conversationFor(room, user.uid);
+  if (!conversation) throw new Error("No conversation is open.");
+  if (conversation.handshake.answered?.[user.uid]) return;
+  await set(ref(database(), `rooms/${code}/handshakes/${conversation.askeeUid}/answered/${user.uid}`), true);
 }
 
 async function writeCheck(code: string, viewerUid: string, targetUid: string, reveal: boolean) {
@@ -976,22 +1027,27 @@ export async function recordContactIntel(code: string, targetUid: string) {
   await writeCheck(code, user.uid, targetUid, true);
 }
 
-export async function completeAsk(code: string) {
+export async function completeAsk(code: string, askeeUid: string) {
   const user = await ensureUser();
   const room = await readRoom(code);
-  const targetUid = Object.entries(room.handshakes ?? {}).find(([, handshake]) => handshake.from === user.uid)?.[0];
-  const handshake = targetUid ? room.handshakes?.[targetUid] : undefined;
-  if (!targetUid || !handshake || handshake.status !== "accepted") {
-    throw new Error("Wait until they accept, then mark it answered.");
+  const conversation = conversationFor(room, user.uid);
+  if (room.phase !== "round1" || conversation?.askeeUid !== askeeUid) return;
+  const { handshake, partnerUid } = conversation;
+  if (!bothAnswered(handshake, askeeUid)) return;
+  try {
+    await update(ref(database()), {
+      [`rooms/${code}/handshakes/${askeeUid}`]: null,
+      [`rooms/${code}/active/${user.uid}`]: null,
+      [`rooms/${code}/active/${partnerUid}`]: null,
+      [`rooms/${code}/players/${user.uid}/asked/${partnerUid}`]: true,
+      [`rooms/${code}/contacts/${pairKey(user.uid, partnerUid)}`]: true,
+    });
+  } catch (error) {
+    const latest = await readRoom(code);
+    if (latest.phase === "round1" && latest.handshakes?.[askeeUid]?.createdAt === handshake.createdAt) throw error;
+    return;
   }
-  await update(ref(database()), {
-    [`rooms/${code}/handshakes/${targetUid}`]: null,
-    [`rooms/${code}/active/${user.uid}`]: null,
-    [`rooms/${code}/active/${targetUid}`]: null,
-    [`rooms/${code}/players/${user.uid}/asked/${targetUid}`]: true,
-    [`rooms/${code}/contacts/${pairKey(user.uid, targetUid)}`]: true,
-  });
-  await recordContactIntel(code, targetUid);
+  await recordContactIntel(code, partnerUid);
 }
 
 export async function markDanceDone(code: string) {
@@ -1080,9 +1136,9 @@ export async function submitHuntGuesses(code: string, targetUids: string[], play
     throw new Error(needed === 1 ? "Pick 1 double agent." : `Pick ${needed} double agents.`);
   }
   const user = await ensureUser();
-  if (unique.includes(user.uid)) throw new Error("You cannot pick yourself.");
   const room = await readRoom(code);
-  if (room.phase !== "vote" || !room.huntOpen) throw new Error("Wait until the hunt opens.");
+  if (room.phase !== "vote") throw new Error("Wait until voting opens.");
+  if (!room.players?.[user.uid]?.votes) throw new Error("Submit your votes first.");
   const guesses: Record<string, true> = {};
   for (const uid of unique) guesses[uid] = true;
   await set(ref(database(), `rooms/${code}/players/${user.uid}/huntGuesses`), guesses);
@@ -1091,7 +1147,7 @@ export async function submitHuntGuesses(code: string, targetUids: string[], play
 export async function submitVotes(code: string, votes: PlayerVotes) {
   const user = await ensureUser();
   const room = await readRoom(code);
-  if (room.phase !== "vote" || room.huntOpen) throw new Error("Wait until voting opens.");
+  if (room.phase !== "vote") throw new Error("Wait until voting opens.");
   const categories: VoteCategory[] = ["dressed", "actor", "cover"];
   const cleaned: PlayerVotes = {};
   for (const category of categories) {

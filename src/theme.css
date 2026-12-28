@@ -88,7 +88,7 @@
 .doll-nest.dancing:not(.still) .doll { animation: dance 0.9s calc(var(--i) * -0.225s) ease-in-out infinite; }
 
 /* Headroom for the largest lid, which lifts about 39% of the nest width. */
-.lobby-stage .doll-nest { padding-top: 39%; }
+.lobby-stage .doll-nest { padding-top: 16%; }
 
 .join-form .doll-nest,
 .player-stage .doll-nest {

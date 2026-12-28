@@ -13,7 +13,7 @@ function roomBody(hostUid, createdAt = Date.now()) {
     status: "lobby",
     phase: "lobby",
     round: 0,
-    prompt: "Pick a book name and take a selfie",
+    prompt: "Select a spy name from the table, the register that spy name in the app using this link.",
     createdAt,
   };
 }
@@ -80,6 +80,22 @@ try {
   await step("host reads the room", () => assertSucceeds(get(ref(hostDb, "rooms/ABCD"))));
   await step("player reads the room", () => assertSucceeds(get(ref(playerDb, "rooms/ABCD"))));
 
+  await step("player writes their own node", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}`), playerBody("Amber Shadow"))),
+  );
+  await step("second player writes their own node", () =>
+    assertSucceeds(set(ref(otherDb, `rooms/ABCD/players/${PLAYER_TWO}`), playerBody("Baba Yaga"))),
+  );
+
+  await step("host opens the mission briefing", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
+      status: "live",
+      phase: "briefing",
+      round: 0,
+      prompt: "Mission briefing",
+      doubleCount: 1,
+    })),
+  );
   await step("host updates the phase", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
       status: "live",
@@ -94,14 +110,29 @@ try {
     assertFails(update(ref(otherDb, "rooms/ABCD"), { phase: "ended", prompt: "stolen" })),
   );
 
-  await step("player writes their own node", () =>
-    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}`), playerBody("Amber Shadow"))),
+  const lateDb = testEnv.authenticatedContext("late-player").database();
+  await step("new player cannot register after the lobby closes", () =>
+    assertFails(set(ref(lateDb, "rooms/ABCD/players/late-player"), playerBody("Late Spy"))),
   );
-  await step("second player writes their own node", () =>
-    assertSucceeds(set(ref(otherDb, `rooms/ABCD/players/${PLAYER_TWO}`), playerBody("Baba Yaga"))),
+  await step("registered player can still mark themselves connected", () =>
+    assertSucceeds(update(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}`), { connected: true })),
   );
   await step("player cannot write someone else's node", () =>
     assertFails(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_TWO}`), playerBody("Amber Shadow"))),
+  );
+  await step("host can replace a player's selfie", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
+      [`players/${PLAYER_ONE}/photo`]: `data:image/jpeg;base64,${"B".repeat(40)}`,
+    })),
+  );
+  await step("host cannot set an invalid selfie", () =>
+    assertFails(update(ref(hostDb, "rooms/ABCD"), { [`players/${PLAYER_ONE}/photo`]: "nope" })),
+  );
+  await step("host cannot add a selfie for a missing player", () =>
+    assertFails(update(ref(hostDb, "rooms/ABCD"), { "players/missing/photo": PHOTO })),
+  );
+  await step("player cannot replace someone else's selfie", () =>
+    assertFails(update(ref(playerDb, "rooms/ABCD"), { [`players/${PLAYER_TWO}/photo`]: PHOTO })),
   );
   await step("player cannot add an unknown field", () =>
     assertFails(update(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}`), { score: 9 })),
@@ -153,6 +184,26 @@ try {
       teams: { t1: { [PLAYER_ONE]: true, [PLAYER_TWO]: true } },
     })),
   );
+  await step("player cannot lock a handshake before the clock starts", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/active/${PLAYER_ONE}`), PLAYER_TWO)),
+  );
+  await step("player cannot open a handshake before the clock starts", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/handshakes/${PLAYER_TWO}`), {
+      from: PLAYER_ONE,
+      status: "pending",
+      question: "What snack would you pack for a stakeout?",
+      createdAt: Date.now(),
+    })),
+  );
+  await step("host starts the round 1 clock", () =>
+    assertSucceeds(set(ref(hostDb, "rooms/ABCD/timer"), {
+      durationMs: 600000,
+      remainingMs: 600000,
+      running: true,
+      startedAt: Date.now(),
+      ended: false,
+    })),
+  );
   await step("player can lock a handshake", () =>
     assertSucceeds(set(ref(playerDb, `rooms/ABCD/active/${PLAYER_ONE}`), PLAYER_TWO)),
   );
@@ -167,8 +218,33 @@ try {
       createdAt: Date.now(),
     })),
   );
+  const answeredPath = `rooms/ABCD/handshakes/${PLAYER_TWO}/answered`;
+  await step("nobody can confirm an answer before the handshake is accepted", () =>
+    assertFails(set(ref(playerDb, `${answeredPath}/${PLAYER_ONE}`), true)),
+  );
+  await step("asker cannot accept their own handshake", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/handshakes/${PLAYER_TWO}/status`), "accepted")),
+  );
   await step("askee can accept a handshake", () =>
     assertSucceeds(set(ref(otherDb, `rooms/ABCD/handshakes/${PLAYER_TWO}/status`), "accepted")),
+  );
+  await step("asker cannot confirm for the askee", () =>
+    assertFails(set(ref(playerDb, `${answeredPath}/${PLAYER_TWO}`), true)),
+  );
+  await step("askee cannot confirm for the asker", () =>
+    assertFails(set(ref(otherDb, `${answeredPath}/${PLAYER_ONE}`), true)),
+  );
+  await step("outsider cannot confirm an answer", () =>
+    assertFails(set(ref(lateDb, `${answeredPath}/late-player`), true)),
+  );
+  await step("asker can confirm the askee's answer", () =>
+    assertSucceeds(set(ref(playerDb, `${answeredPath}/${PLAYER_ONE}`), true)),
+  );
+  await step("askee can confirm the asker's answer", () =>
+    assertSucceeds(set(ref(otherDb, `${answeredPath}/${PLAYER_TWO}`), true)),
+  );
+  await step("askee cannot clear the asker's confirmation", () =>
+    assertFails(set(ref(otherDb, `${answeredPath}/${PLAYER_ONE}`), null)),
   );
   await step("asker can record a contact", () =>
     assertSucceeds(set(ref(playerDb, `rooms/ABCD/contacts/${PLAYER_ONE}~${PLAYER_TWO}`), true)),
@@ -207,6 +283,13 @@ try {
     await assertSucceeds(set(ref(hostDb, "rooms/ABCD/handshakes"), null));
     await assertSucceeds(set(ref(playerDb, "rooms/ABCD/active/player-one"), "player-two"));
     await assertSucceeds(set(ref(playerDb, "rooms/ABCD/active/player-two"), "player-one"));
+    await assertFails(set(ref(playerDb, "rooms/ABCD/handshakes/player-two"), {
+      from: PLAYER_ONE,
+      status: "pending",
+      question: "What snack would you pack for a stakeout?",
+      createdAt: Date.now(),
+      answered: { [PLAYER_ONE]: true, [PLAYER_TWO]: true },
+    }));
     await assertSucceeds(set(ref(playerDb, "rooms/ABCD/handshakes/player-two"), {
       from: PLAYER_ONE,
       status: "pending",
@@ -220,6 +303,26 @@ try {
   );
   await step("player cannot clear every handshake", () =>
     assertFails(update(ref(playerDb, "rooms/ABCD"), { handshakes: null, active: null })),
+  );
+  await step("host pauses the round 1 clock", () =>
+    assertSucceeds(set(ref(hostDb, "rooms/ABCD/timer"), {
+      durationMs: 600000,
+      remainingMs: 540000,
+      running: false,
+      startedAt: null,
+      ended: false,
+    })),
+  );
+  await step("player cannot lock a handshake while the clock is paused", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/active/${PLAYER_ONE}`), PLAYER_TWO)),
+  );
+  await step("player cannot open a handshake while the clock is paused", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/handshakes/${PLAYER_TWO}`), {
+      from: PLAYER_ONE,
+      status: "pending",
+      question: "What snack would you pack for a stakeout?",
+      createdAt: Date.now(),
+    })),
   );
 
   await step("host sees both players", async () => {
@@ -346,6 +449,9 @@ try {
   );
   await step("player locks hunt guesses", () =>
     assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/huntGuesses`), { [PLAYER_TWO]: true })),
+  );
+  await step("player can name themselves in hunt guesses", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/huntGuesses`), { [PLAYER_ONE]: true })),
   );
   await step("player cannot read public doubles during the hunt", async () => {
     const snap = await get(ref(playerDb, "rooms/ABCD/reveal"));

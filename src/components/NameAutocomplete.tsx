@@ -80,7 +80,7 @@ export function NameAutocomplete({ value, takenNames, disabled = false, onChange
 
   return (
     <div className="name-autocomplete">
-      <label htmlFor="cover-name">Cover name</label>
+      <label htmlFor="cover-name">Type in the spy name you selected from the table</label>
       <input
         id="cover-name"
         data-testid="name-input"

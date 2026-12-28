@@ -8,12 +8,14 @@ import {
   DANCE_SELECT_PROMPT,
   GAME_TITLE,
   HUNT_VOTE,
+  huntNamePrompt,
   ROUND2_GAMES,
   VOTE_CATEGORIES,
   VOTE_STEPS,
 } from "../lib/content";
 import { auth, emulatorMode } from "../lib/firebase";
 import {
+  bothAnswered,
   canonicalBookName,
   contacted,
   currentPictionaryIndex,
@@ -33,6 +35,7 @@ import {
   cancelAsk,
   clearPlayerSession,
   completeAsk,
+  confirmAnswer,
   describeError,
   dismissIntel,
   joinRoom,
@@ -50,7 +53,7 @@ import {
   type PlayerSession,
 } from "../lib/rooms";
 import { useAgentSecret, useRoom } from "../lib/useRoom";
-import type { AgentSecret, ConnectedPlayer, PlayerVotes, Room, VoteCategory } from "../types";
+import type { AgentRole, AgentSecret, ConnectedPlayer, PlayerVotes, Room, VoteCategory } from "../types";
 
 function queryCode(params: URLSearchParams): string {
   return (params.get("room") ?? "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4);
@@ -62,7 +65,6 @@ function VoteFlow({
   votes,
   voteIndex,
   busy,
-  alreadySubmitted,
   onPick,
   onBack,
   onForward,
@@ -73,7 +75,6 @@ function VoteFlow({
   votes: PlayerVotes;
   voteIndex: number;
   busy: boolean;
-  alreadySubmitted: boolean;
   onPick: (category: VoteCategory, picked: string) => void;
   onBack: () => void;
   onForward: () => void;
@@ -123,8 +124,8 @@ function VoteFlow({
         </button>
       ) : null}
       {lastCategory ? (
-        <button type="button" disabled={busy || !allVoted} onClick={onSubmit}>
-          {alreadySubmitted ? "Update votes" : "Submit votes"}
+        <button type="button" data-testid="submit-votes" disabled={busy || !allVoted} onClick={onSubmit}>
+          Submit votes
         </button>
       ) : null}
     </>
@@ -278,11 +279,18 @@ function IntelDialog({
   );
 }
 
+function AskPortrait({ player }: { player?: ConnectedPlayer }) {
+  if (!player?.photo) return null;
+  return <img className="ask-photo" src={player.photo} alt="" data-testid="ask-photo" />;
+}
+
 function RoundOne({
   room,
   uid,
   players,
   asked,
+  checks,
+  holdIncoming,
   busy,
   onAsk,
   onCancel,
@@ -294,6 +302,8 @@ function RoundOne({
   uid: string;
   players: ConnectedPlayer[];
   asked: Record<string, true>;
+  checks: Record<string, AgentRole>;
+  holdIncoming: boolean;
   busy: boolean;
   onAsk: (targetUid: string) => Promise<void>;
   onCancel: () => Promise<void>;
@@ -308,46 +318,47 @@ function RoundOne({
   const locked = Boolean(handshakeTarget(room, uid) || room.active?.[uid]);
   const incomingDialog = useRef<HTMLDialogElement>(null);
   const questionDialog = useRef<HTMLDialogElement>(null);
-  const answerDialog = useRef<HTMLDialogElement>(null);
-  const talking = incoming?.status === "accepted" || outgoing?.[1].status === "accepted";
+  const conversation =
+    incoming?.status === "accepted" ? incoming : outgoing?.[1].status === "accepted" ? outgoing[1] : undefined;
+  const partnerUid = conversation ? (conversation.from === uid ? outgoing?.[0] : conversation.from) : undefined;
+  const partner = players.find((player) => player.uid === partnerUid);
+  const partnerName = partner?.name ?? "them";
+  const talking = Boolean(conversation);
+  const confirmed = Boolean(conversation?.answered?.[uid]);
+  const partnerConfirmed = Boolean(partnerUid && conversation?.answered?.[partnerUid]);
+  const showIncoming = incoming?.status === "pending" && !holdIncoming;
+  const clockRunning = Boolean(room.timer?.running);
   const [confirmLeave, setConfirmLeave] = useState(false);
 
   useEffect(() => {
     const dialog = incomingDialog.current;
     if (!dialog) return;
-    if (incoming?.status === "pending") {
+    if (showIncoming) {
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [incoming?.status]);
+  }, [showIncoming]);
 
   useEffect(() => {
     const dialog = questionDialog.current;
     if (!dialog) return;
-    if (outgoing?.[1].status === "accepted") {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [outgoing?.[1].status]);
-
-  useEffect(() => {
-    const dialog = answerDialog.current;
-    if (!dialog) return;
-    if (incoming?.status === "accepted") {
+    if (talking) {
       if (!dialog.open) dialog.showModal();
     } else {
       setConfirmLeave(false);
       if (dialog.open) dialog.close();
     }
-  }, [incoming?.status]);
+  }, [talking]);
 
   return (
     <>
       {talking ? null : (
         <>
           <h1 data-testid="player-prompt">Pick a spy to talk to.</h1>
+          {clockRunning ? null : (
+            <p className="muted" data-testid="clock-wait">Wait for the clock.</p>
+          )}
 
           {outgoing?.[1].status === "pending" ? (
             <>
@@ -364,18 +375,31 @@ function RoundOne({
               .map((player) => {
                 const alreadyAsked = Boolean(asked[player.uid] || contacted(room, uid, player.uid));
                 const targetBusy = Boolean(handshakeTarget(room, player.uid) || room.active?.[player.uid]);
+                const role = alreadyAsked ? checks[player.uid] : undefined;
+                const teamLabel = role ? teamStatusLabel(room, uid, player.uid) : null;
                 return (
                   <li key={player.uid} className="mission">
                     <img src={player.photo} alt="" />
                     <div>
                       <p className="winner-name">{player.name}</p>
                       {alreadyAsked ? (
-                        <p className="muted">Checked</p>
+                        <>
+                          <p className="muted">Checked</p>
+                          {role ? (
+                            <small
+                              className={`pick-status ${role === "double" ? "double" : "spy"}`}
+                              data-testid={`check-status-${player.uid}`}
+                            >
+                              {role === "double" ? "Double agent" : "Loyal spy"}
+                            </small>
+                          ) : null}
+                          {teamLabel ? <p className="muted">{teamLabel}</p> : null}
+                        </>
                       ) : (
                         <button
                           type="button"
                           data-testid={`ask-${player.uid}`}
-                          disabled={busy || locked || targetBusy}
+                          disabled={busy || locked || targetBusy || !clockRunning}
                           onClick={() => void onAsk(player.uid)}
                         >
                           ASK
@@ -395,7 +419,8 @@ function RoundOne({
         aria-labelledby="incoming-ask-title"
         onCancel={(event) => event.preventDefault()}
       >
-        <h2 id="incoming-ask-title">{incomingFrom?.name ?? "An agent"} wants to ask you a question.</h2>
+        <AskPortrait player={incomingFrom} />
+        <h2 id="incoming-ask-title">{incomingFrom?.name ?? "An agent"} wants to talk with you.</h2>
         <div className="dialog-actions">
           <button type="button" data-testid="accept-ask" disabled={busy} onClick={() => void onRespond(true)}>
             Accept
@@ -415,22 +440,7 @@ function RoundOne({
       <dialog
         ref={questionDialog}
         className="name-dialog"
-        aria-labelledby="question-title"
-        onCancel={(event) => event.preventDefault()}
-      >
-        <h2 id="question-title">Ask {outgoingTarget?.name ?? "them"}</h2>
-        <p className="clue-card">{outgoing?.[1].question}</p>
-        <div className="dialog-actions">
-          <button type="button" data-testid="mark-answered" disabled={busy} onClick={() => void onAnswered()}>
-            ANSWERED
-          </button>
-        </div>
-      </dialog>
-
-      <dialog
-        ref={answerDialog}
-        className="name-dialog"
-        aria-labelledby={confirmLeave ? "leave-ask-title" : "answer-title"}
+        aria-labelledby={confirmLeave ? "leave-ask-title" : "question-title"}
         onCancel={(event) => {
           event.preventDefault();
           setConfirmLeave(true);
@@ -462,8 +472,9 @@ function RoundOne({
           </>
         ) : (
           <>
+            <AskPortrait player={partner} />
             <div className="dialog-head">
-              <h2 id="answer-title">{incomingFrom?.name ?? "An agent"} is asking you</h2>
+              <h2 id="question-title">Talk with {partnerName}</h2>
               <button
                 type="button"
                 className="dialog-close"
@@ -475,8 +486,27 @@ function RoundOne({
                 ×
               </button>
             </div>
-            <p className="clue-card">Answer their question out loud.</p>
-            <p className="muted">Wait until they mark it answered.</p>
+            <p className="clue-card" data-testid="ask-question">{conversation?.question}</p>
+            {confirmed ? (
+              <p className="muted" data-testid="answer-wait">
+                {partnerConfirmed
+                  ? "Finishing up…"
+                  : `Waiting for ${partnerName} to confirm your answer.`}
+              </p>
+            ) : (
+              <>
+                <p className="muted">
+                  {partnerConfirmed
+                    ? `${partner?.name ?? "They"} confirmed your answer. Confirm theirs once they've answered.`
+                    : `Both of you answer out loud. Tap once ${partnerName} has answered.`}
+                </p>
+                <div className="dialog-actions">
+                  <button type="button" data-testid="mark-answered" disabled={busy} onClick={() => void onAnswered()}>
+                    THEY ANSWERED
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
       </dialog>
@@ -635,17 +665,41 @@ export function PlayerPage() {
     };
   }, []);
 
+  const voteStage =
+    phase !== "vote" ? null : me?.huntGuesses ? "done" : me?.votes ? "hunt" : "categories";
+
   useEffect(() => {
     if (phase !== "vote") {
       if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
       setVoteIndex(0);
-      return;
     }
-    const submitted = me?.votes;
-    if (submitted) {
-      setVotes((current) => (Object.keys(current).length > 0 ? current : submitted));
-    }
-  }, [phase, me?.votes]);
+  }, [phase]);
+
+  useEffect(() => {
+    if (voteStage === "hunt" || voteStage === "done") window.scrollTo(0, 0);
+  }, [voteStage]);
+
+  const finishedAsk =
+    phase === "round1" && uid
+      ? Object.entries(room?.handshakes ?? {}).find(
+          ([askeeUid, handshake]) => (askeeUid === uid || handshake.from === uid) && bothAnswered(handshake, askeeUid),
+        )
+      : undefined;
+  const finishedAskee = finishedAsk?.[0];
+  const finishedAt = finishedAsk?.[1].createdAt;
+  const roomCode = session?.code;
+
+  useEffect(() => {
+    if (!roomCode || !finishedAskee) return undefined;
+    // The asker finishes right away; the askee is the fallback if the asker's phone is asleep.
+    const timer = window.setTimeout(
+      () => {
+        void completeAsk(roomCode, finishedAskee).catch((err: unknown) => setError(describeError(err)));
+      },
+      finishedAskee === uid ? 3000 : 0,
+    );
+    return () => window.clearTimeout(timer);
+  }, [roomCode, finishedAskee, finishedAt, uid]);
 
   useEffect(() => {
     if (!session || !room || !uid || phase !== "round1") return;
@@ -675,10 +729,6 @@ export function PlayerPage() {
       setError(describeError(err));
     });
   }, [session, phase, secret?.pendingIntel]);
-
-  useEffect(() => {
-    if (me?.huntGuesses) setHuntPicks(Object.keys(me.huntGuesses));
-  }, [me?.huntGuesses]);
 
   useEffect(() => {
     if (!session || !ready || !room || !uid || me) return;
@@ -738,6 +788,7 @@ export function PlayerPage() {
             type="file"
             accept="image/*"
             capture="user"
+            aria-describedby="selfie-hint"
             onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
@@ -745,6 +796,7 @@ export function PlayerPage() {
             }}
           />
           <label htmlFor="selfie" className="file-button">Take Selfie</label>
+          <p className="muted selfie-hint" id="selfie-hint">Your face must be recognizable</p>
           {photo ? <img className="selfie-preview" src={photo} alt="Your selfie preview" /> : null}
           <dialog
             ref={selfieDialogRef}
@@ -812,13 +864,15 @@ export function PlayerPage() {
         </section>
       ) : null}
 
-      {session && room && me && phase === "lobby" ? (
+      {session && room && me && (phase === "lobby" || phase === "briefing") ? (
         <section className="panel player-stage" data-testid="player-state">
           <p className="kicker">You're in</p>
           <img className="selfie-preview" src={me.photo} alt="" />
           <h1>{me.name}</h1>
           <p className="room-chip">{session.code}</p>
-          <p className="status" data-testid="player-prompt">Waiting for the host</p>
+          <p className="status" data-testid="player-prompt">
+            {phase === "briefing" ? "Look at the TV for your mission briefing" : "Waiting for the host"}
+          </p>
           <DollNest />
         </section>
       ) : null}
@@ -831,11 +885,13 @@ export function PlayerPage() {
             uid={uid}
             players={players}
             asked={me.asked ?? {}}
+            checks={secret?.checks ?? {}}
+            holdIncoming={Boolean(secret?.pendingIntel)}
             busy={busy}
             onAsk={(targetUid) => run(() => askAgent(session.code, targetUid))}
             onCancel={() => run(() => cancelAsk(session.code))}
             onRespond={(accept) => run(() => respondToAsk(session.code, accept))}
-            onAnswered={() => run(() => completeAsk(session.code))}
+            onAnswered={() => run(() => confirmAnswer(session.code))}
             onLeave={() => run(() => leaveAsk(session.code))}
           />
         </section>
@@ -900,7 +956,7 @@ export function PlayerPage() {
         </section>
       ) : null}
 
-      {session && room && me && phase === "vote" && !room.huntOpen ? (
+      {session && room && me && voteStage === "categories" ? (
         <section className="panel player-stage" data-testid="player-state">
           <p className="kicker">Vote</p>
           <VoteFlow
@@ -909,7 +965,6 @@ export function PlayerPage() {
             votes={votes}
             voteIndex={voteIndex}
             busy={busy}
-            alreadySubmitted={Boolean(me.votes)}
             onPick={(category, picked) => {
               setVotes((current) => ({ ...current, [category]: picked }));
               if (voteIndex >= VOTE_CATEGORIES.length - 1) return;
@@ -932,7 +987,7 @@ export function PlayerPage() {
         </section>
       ) : null}
 
-      {session && room && me && phase === "vote" && room.huntOpen ? (
+      {session && room && me && voteStage === "hunt" ? (
         <section className="panel player-stage" data-testid="player-state">
           <p className="kicker">Vote</p>
           <p className="muted">
@@ -946,12 +1001,11 @@ export function PlayerPage() {
             ))}
             <span className="current">{HUNT_VOTE.emoji}</span>
           </div>
-          <h1 data-testid="player-prompt">{room.prompt}</h1>
+          <h1 data-testid="player-prompt">{huntNamePrompt(room.doubleCount)}</h1>
           <p>Pick {huntNeeded === 1 ? "1 suspect" : `${huntNeeded} suspects`}.</p>
           <DossierPick
             players={players}
             selected={huntPicks}
-            disabledUid={uid ?? undefined}
             onPick={(picked) => {
               setHuntPicks((current) => {
                 if (current.includes(picked)) return current.filter((item) => item !== picked);
@@ -966,8 +1020,29 @@ export function PlayerPage() {
             disabled={busy || huntPicks.length !== huntNeeded}
             onClick={() => void run(() => submitHuntGuesses(session.code, huntPicks, players.length, room.doubleCount))}
           >
-            {me.huntGuesses ? "Update guesses" : "Lock guesses"}
+            Lock guesses
           </button>
+        </section>
+      ) : null}
+
+      {session && room && me && voteStage === "done" ? (
+        <section className="panel player-stage" data-testid="player-state">
+          <p className="kicker">Vote</p>
+          <div className="vote-progress" aria-hidden="true">
+            {VOTE_CATEGORIES.map((item) => (
+              <span key={item.id} className="done">
+                {item.emoji}
+              </span>
+            ))}
+            <span className="done">{HUNT_VOTE.emoji}</span>
+          </div>
+          <h1 data-testid="player-prompt">Votes submitted</h1>
+          <p className="status" data-testid="vote-wait">
+            {players.every((player) => Object.keys(player.huntGuesses).length > 0)
+              ? "Everyone has voted. Look at the TV."
+              : "Waiting for everyone to complete voting."}
+          </p>
+          <DollNest />
         </section>
       ) : null}
 

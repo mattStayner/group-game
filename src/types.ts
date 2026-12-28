@@ -2,6 +2,7 @@ export type RoomStatus = "lobby" | "live" | "ended";
 
 export type RoomPhase =
   | "lobby"
+  | "briefing"
   | "round1"
   | "round2"
   | "round3"
@@ -23,6 +24,7 @@ export type Handshake = {
   status: HandshakeStatus;
   question: string;
   createdAt: number;
+  answered?: Record<string, true>;
 };
 
 export type IntelReveal = {

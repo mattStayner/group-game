@@ -12,6 +12,7 @@ import type {
   AgentSecret,
   AwardResult,
   ConnectedPlayer,
+  Handshake,
   Room,
   RoomResults,
   Round2Game,
@@ -73,6 +74,10 @@ export function handshakeTarget(room: Room, uid: string): string | null {
   if (incoming) return incoming.from;
   const outgoing = Object.entries(room.handshakes ?? {}).find(([, handshake]) => handshake.from === uid);
   return outgoing?.[0] ?? null;
+}
+
+export function bothAnswered(handshake: Handshake, askeeUid: string): boolean {
+  return handshake.status === "accepted" && Boolean(handshake.answered?.[handshake.from] && handshake.answered?.[askeeUid]);
 }
 
 export function contacted(room: Room, left: string, right: string): boolean {
@@ -406,7 +411,7 @@ export function buildResults(
 
 export function huntPickCount(doubleCount: number | undefined, playerCount: number): number {
   const needed = doubleCount && doubleCount > 0 ? doubleCount : 1;
-  return Math.min(needed, Math.max(1, playerCount - 1));
+  return Math.min(needed, Math.max(1, playerCount));
 }
 
 export function voteLabel(category: VoteCategory): string {
