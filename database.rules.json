@@ -6,7 +6,7 @@
       "$code": {
         ".read": "auth != null && $code.matches(/^[A-Z]{4}$/)",
         ".write": "auth != null && $code.matches(/^[A-Z]{4}$/) && ((!newData.exists() && data.exists() && (data.child('hostUid').val() === auth.uid || data.child('createdAt').val() + 86400000 < now)) || (newData.exists() && newData.child('hostUid').val() === auth.uid && ((!data.exists() && newData.child('createdAt').val() <= now + 60000 && newData.child('createdAt').val() + 300000 >= now) || (data.exists() && data.child('createdAt').val() + 86400000 < now && newData.child('createdAt').val() <= now + 60000 && newData.child('createdAt').val() + 300000 >= now) || (data.child('hostUid').val() === auth.uid && data.child('createdAt').val() + 86400000 > now && newData.child('createdAt').val() === data.child('createdAt').val()))))",
-        ".validate": "newData.hasChildren(['hostUid', 'status', 'phase', 'round', 'prompt', 'createdAt']) && newData.child('hostUid').isString() && newData.child('hostUid').val().length > 0 && newData.child('hostUid').val().length <= 128 && newData.child('status').isString() && newData.child('status').val().matches(/^(lobby|live|ended)$/) && newData.child('phase').isString() && newData.child('phase').val().matches(/^(lobby|briefing|round1|round2|round3|reveal|vote|awards|ended)$/) && newData.child('round').isNumber() && newData.child('round').val() >= 0 && newData.child('round').val() <= 999 && newData.child('prompt').isString() && newData.child('prompt').val().length <= 240 && newData.child('createdAt').isNumber()",
+        ".validate": "newData.hasChildren(['hostUid', 'status', 'phase', 'round', 'prompt', 'createdAt']) && newData.child('hostUid').isString() && newData.child('hostUid').val().length > 0 && newData.child('hostUid').val().length <= 128 && newData.child('status').isString() && newData.child('status').val().matches(/^(lobby|live|ended)$/) && newData.child('phase').isString() && newData.child('phase').val().matches(/^(lobby|briefing|names|round1|round2|round3|reveal|vote|awards|ended)$/) && newData.child('round').isNumber() && newData.child('round').val() >= 0 && newData.child('round').val() <= 999 && newData.child('prompt').isString() && newData.child('prompt').val().length <= 240 && newData.child('createdAt').isNumber()",
         "hostUid": {
           ".write": "auth != null && $code.matches(/^[A-Z]{4}$/) && newData.val() === auth.uid && (!data.exists() || data.val() === auth.uid || data.parent().child('createdAt').val() + 86400000 < now)",
           ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 128"
@@ -21,7 +21,7 @@
         },
         "phase": {
           ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",
-          ".validate": "newData.isString() && newData.val().matches(/^(lobby|briefing|round1|round2|round3|reveal|vote|awards|ended)$/)"
+          ".validate": "newData.isString() && newData.val().matches(/^(lobby|briefing|names|round1|round2|round3|reveal|vote|awards|ended)$/)"
         },
         "round": {
           ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",

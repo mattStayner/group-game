@@ -7,6 +7,7 @@ import {
   runTransaction,
   set,
   update,
+  type DatabaseReference,
   type Unsubscribe,
 } from "firebase/database";
 import { isPlayCode, randomLetters } from "./codes";
@@ -107,7 +108,11 @@ function writeStore(key: string, value: string): void {
   } catch {
     // Private mode can block localStorage; sessionStorage still helps this tab.
   }
-  sessionStorage.setItem(key, value);
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // Private mode can block sessionStorage too. The in-memory session still works.
+  }
 }
 
 function clearStore(key: string): void {
@@ -116,7 +121,11 @@ function clearStore(key: string): void {
   } catch {
     // Ignore blocked storage.
   }
-  sessionStorage.removeItem(key);
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // Ignore blocked storage.
+  }
 }
 
 export function ensureUser(): Promise<User> {
@@ -409,9 +418,7 @@ export async function joinRoom(code: string, name: string, photo?: string | null
     throw error;
   }
   await ensureAgentCode(roomCode, user.uid);
-  const disconnect = onDisconnect(playerRef);
-  await disconnect.cancel().catch(() => undefined);
-  await disconnect.update({ connected: false });
+  await armPlayerPresence(playerRef);
   const session = { code: roomCode, name: displayName };
   writeStore(PLAYER_KEY, JSON.stringify(session));
   return session;
@@ -441,14 +448,36 @@ export async function resumeRoom(code: string, name: string): Promise<PlayerSess
     throw new Error("Register again to join this room.");
   }
   const playerRef = ref(database(), `rooms/${roomCode}/players/${user.uid}`);
-  await update(playerRef, { connected: true });
+  await armPlayerPresence(playerRef);
   await ensureAgentCode(roomCode, user.uid);
-  const disconnect = onDisconnect(playerRef);
-  await disconnect.cancel().catch(() => undefined);
-  await disconnect.update({ connected: false });
   const session = { code: roomCode, name: existingPlayer.name || name };
   writeStore(PLAYER_KEY, JSON.stringify(session));
   return session;
+}
+
+async function armPlayerPresence(playerRef: DatabaseReference): Promise<void> {
+  await update(playerRef, { connected: true });
+  const disconnect = onDisconnect(playerRef);
+  await disconnect.cancel().catch(() => undefined);
+  await disconnect.update({ connected: false });
+}
+
+/** Marks this phone online again after iOS drops the connection, and re-arms the disconnect flag. */
+export async function markPlayerOnline(code: string): Promise<void> {
+  const roomCode = cleanCode(code);
+  const user = await ensureUser();
+  const playerRef = ref(database(), `rooms/${roomCode}/players/${user.uid}`);
+  const snap = await get(playerRef);
+  if (!snap.exists()) return;
+  await armPlayerPresence(playerRef);
+}
+
+export function watchPlayerPresence(code: string): Unsubscribe {
+  const roomCode = cleanCode(code);
+  return onValue(ref(database(), ".info/connected"), (snap) => {
+    if (snap.val() !== true) return;
+    void markPlayerOnline(roomCode).catch(() => undefined);
+  });
 }
 
 export function readPlayerSession(): PlayerSession | null {
@@ -768,6 +797,14 @@ export async function nextPhase(code: string, room: Room) {
   const phase = room.phase;
   const players = registeredPlayers(room);
   if (phase === "briefing") {
+    return update(ref(database(), `rooms/${code}`), {
+      status: "live",
+      phase: "names",
+      round: 0,
+      prompt: PHASE_PROMPTS.names,
+    });
+  }
+  if (phase === "names") {
     return update(ref(database(), `rooms/${code}`), {
       status: "live",
       phase: "round1",
@@ -1129,16 +1166,20 @@ export async function dismissIntel(code: string) {
   await set(ref(database(), `secrets/${code}/agents/${user.uid}/pendingIntel`), null);
 }
 
-export async function submitHuntGuesses(code: string, targetUids: string[], playerCount: number, doubleCount?: number) {
+export async function submitHuntGuesses(code: string, targetUids: string[]) {
   const unique = [...new Set(targetUids)];
-  const needed = huntPickCount(doubleCount, playerCount);
-  if (unique.length !== needed) {
-    throw new Error(needed === 1 ? "Pick 1 double agent." : `Pick ${needed} double agents.`);
-  }
   const user = await ensureUser();
   const room = await readRoom(code);
   if (room.phase !== "vote") throw new Error("Wait until voting opens.");
   if (!room.players?.[user.uid]?.votes) throw new Error("Submit your votes first.");
+  const players = registeredPlayers(room);
+  const needed = huntPickCount(room.doubleCount, players.length);
+  if (unique.length !== needed) {
+    throw new Error(needed === 1 ? "Pick 1 double agent." : `Pick ${needed} double agents.`);
+  }
+  for (const uid of unique) {
+    if (!room.players?.[uid]) throw new Error("Pick players in this room.");
+  }
   const guesses: Record<string, true> = {};
   for (const uid of unique) guesses[uid] = true;
   await set(ref(database(), `rooms/${code}/players/${user.uid}/huntGuesses`), guesses);

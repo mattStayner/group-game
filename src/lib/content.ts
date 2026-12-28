@@ -61,6 +61,28 @@ export const BOOK_NAMES = [
 
 export const PICTIONARY_ROUNDS = 7;
 
+/** Chronological Matt photos for the picture-order reveal. */
+export const PICTURE_SLIDES = [
+  { src: "/pictures/01-1976.jpg", caption: "1976" },
+  { src: "/pictures/02-1984.jpg", caption: "1984" },
+  { src: "/pictures/03-1992-06.jpg", caption: "June 1992" },
+  { src: "/pictures/04-1995.jpg", caption: "1995" },
+  { src: "/pictures/05-1996.jpg", caption: "1996" },
+  { src: "/pictures/06-2000-06.jpg", caption: "June 2000" },
+  { src: "/pictures/07-2000-07.jpg", caption: "July 2000" },
+  { src: "/pictures/08-2000-08.jpg", caption: "August 2000" },
+  { src: "/pictures/09-2001.png", caption: "2001" },
+  { src: "/pictures/10-2004.png", caption: "2004" },
+  { src: "/pictures/11-2005.png", caption: "2005" },
+  { src: "/pictures/12-2014.png", caption: "2014" },
+  { src: "/pictures/13-2017.png", caption: "2017" },
+  { src: "/pictures/14-2018.png", caption: "2018" },
+  { src: "/pictures/15-2019.png", caption: "2019" },
+  { src: "/pictures/16-2022.png", caption: "2022" },
+  { src: "/pictures/17-2026-08.png", caption: "August 2026" },
+  { src: "/pictures/18-2026-09.png", caption: "September 2026" },
+] as const;
+
 export const ROUND2_GAMES: Round2Game[] = [
   {
     id: "dice",
@@ -157,6 +179,7 @@ export const ICEBREAKERS = [
 export const PHASE_PROMPTS: Record<string, string> = {
   lobby: "Select a spy name from the table, then register that spy name in the app using this link.",
   briefing: "Mission briefing",
+  names: "Cross these unused spy names off your list.",
   round1: "Pick a spy to talk to.",
   round2: "Sasha dance",
   round3: "Group games",
@@ -182,8 +205,13 @@ export function missionBriefing(doubleCount: number) {
   };
 }
 
-export function huntNamePrompt(doubleCount: number | undefined): string {
-  return doubleCount === 1 ? "Name the double agent" : `Name the ${doubleCount ?? ""} double agents`.trim();
+export function huntCountLine(doubleCount: number): string {
+  return doubleCount === 1 ? "There is 1 double agent." : `There are ${doubleCount} double agents.`;
+}
+
+export function huntNamePrompt(doubleCount: number, voteIndex = 0): string {
+  if (doubleCount === 1) return "Name the double agent";
+  return `Name double agent ${voteIndex + 1} of ${doubleCount}`;
 }
 
 export function huntPrompt(doubleCount: number): string {

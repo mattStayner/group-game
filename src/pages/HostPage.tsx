@@ -7,7 +7,8 @@ import { MissionMusic } from "../components/MissionMusic";
 import { Matryoshka } from "../components/Matryoshka";
 import { PhaseCurtain } from "../components/PhaseCurtain";
 import { HostBombTimer } from "../components/HostBombTimer";
-import { AWARD_SHOWS, GAME_TITLE, PHASE_PROMPTS, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GAMES, THANK_YOU_MESSAGE, VOTE_CATEGORIES, missionBriefing, round1HostBrief, round2HostDanceBrief, round2SelectBrief } from "../lib/content";
+import { PhotoSlideshow } from "../components/PhotoSlideshow";
+import { AWARD_SHOWS, GAME_TITLE, PHASE_PROMPTS, PICTURE_SLIDES, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GAMES, THANK_YOU_MESSAGE, VOTE_CATEGORIES, missionBriefing, round1HostBrief, round2HostDanceBrief, round2SelectBrief } from "../lib/content";
 import { emulatorMode } from "../lib/firebase";
 import {
   accuracyNames,
@@ -26,6 +27,7 @@ import {
   rowValue,
   teamIdsOf,
   timerInPlay,
+  unusedBookNames,
 } from "../lib/game";
 import { compressSelfie } from "../lib/photo";
 import {
@@ -45,6 +47,7 @@ import {
   registeredPlayers,
   removeLobbyPlayer,
   resetDance,
+  resetGameTimer,
   setDancePlaying,
   setPlayerPhoto,
   startRound,
@@ -67,6 +70,7 @@ function phaseLabel(room: Room | null): string {
   const phase = room?.phase ?? "lobby";
   if (phase === "lobby") return "Lobby";
   if (phase === "briefing") return "Mission briefing";
+  if (phase === "names") return "Unused spy names";
   if (phase === "round1") return "Spy Talk";
   if (phase === "round2") return room?.danceDone ? "Round 2 · Dance partners" : "Round 2 · Sasha dance";
   if (phase === "round3") return "Round 3 · Group games";
@@ -77,7 +81,8 @@ function phaseLabel(room: Room | null): string {
 }
 
 function nextStepLabel(room: Room): string {
-  if (room.phase === "briefing") return "Spy Talk";
+  if (room.phase === "briefing") return "the unused spy names";
+  if (room.phase === "names") return "Spy Talk";
   if (room.phase === "round1") return "Round 2 · Sasha dance";
   if (room.phase === "round2") return "Round 3 · Group games";
   if (room.phase === "round3") {
@@ -127,6 +132,29 @@ function MissionBriefing({ doubleCount }: { doubleCount: number }) {
       <div className="tv-art briefing-art">
         <DollNest />
       </div>
+    </div>
+  );
+}
+
+function UnusedNamesBoard({ players }: { players: ConnectedPlayer[] }) {
+  const unused = unusedBookNames(players);
+  return (
+    <div className="unused-names" data-testid="unused-names">
+      <h1 className="tv-prompt" data-testid="host-prompt">
+        {unused.length ? "Cross these names off your list" : "Every spy name is in play"}
+      </h1>
+      <p className="unused-names-copy">
+        {unused.length
+          ? "These spy names were not taken. Cross them off so you don't waste time looking for them later."
+          : "Nobody needs to cross names off."}
+      </p>
+      {unused.length ? (
+        <ul className="unused-name-list">
+          {unused.map((name) => (
+            <li key={name}>{name}</li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }
@@ -316,6 +344,7 @@ export function HostPage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [panel, setPanel] = useState<"players" | "scoring" | null>(null);
   const [confirm, setConfirm] = useState<ConfirmPrompt | null>(null);
+  const [pictureSlide, setPictureSlide] = useState(0);
   const { room, error: roomError } = useRoom(code);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const photoTargetRef = useRef<string | null>(null);
@@ -371,6 +400,7 @@ export function HostPage() {
   const scoringReady = scoringOpen && Boolean(room && round2ScoringReady(room, game));
   const clockLive = scoringOpen && timerInPlay(room?.timer);
   const clockCounting = Boolean(room?.timer?.running) && (phase === "round1" || (phase === "round3" && Boolean(game?.timerSeconds)));
+  const pictureReveal = phase === "round3" && game?.id === "pictures" && scoringReady;
   const danceOpen = phase === "round2" && !room?.danceDone;
 
   // Phones cannot hear the TV's audio element, so the room tells their dolls when to dance.
@@ -396,6 +426,23 @@ export function HostPage() {
   }, [code, loadedPhase]);
 
   const hostBusy = menuOpen || panel !== null || confirm !== null;
+
+  useEffect(() => {
+    if (!pictureReveal) setPictureSlide(0);
+  }, [pictureReveal]);
+
+  useEffect(() => {
+    if (!pictureReveal || menuOpen || confirm !== null) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      if (event.key === "ArrowRight") setPictureSlide((current) => Math.min(PICTURE_SLIDES.length - 1, current + 1));
+      else if (event.key === "ArrowLeft") setPictureSlide((current) => Math.max(0, current - 1));
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pictureReveal, menuOpen, confirm]);
   const autoStep = phase === "awards" && awardAutoPlay && !hostBusy ? autoAwardStep(awardStep, room?.results) : null;
 
   useEffect(() => {
@@ -497,7 +544,7 @@ export function HostPage() {
         <p className="brand"><Matryoshka />{GAME_TITLE}</p>
         <p className="role">Host TV</p>
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
-        {code ? <MissionMusic playing={Boolean(room) && (phase === "lobby" || phase === "briefing" || clockCounting)} /> : null}
+        {code ? <MissionMusic playing={Boolean(room) && (phase === "lobby" || phase === "briefing" || phase === "names" || clockCounting)} /> : null}
         {code ? (
           <HostMenu open={menuOpen} onOpenChange={setMenuOpen}>
             {phase !== "lobby" ? (
@@ -640,7 +687,7 @@ export function HostPage() {
       {code ? (
         <>
           <PhaseCurtain phase={room?.phase} label={phaseLabel(room)} />
-          <section key={phase} className={`panel stage tv-stage tv-${phase}`}>
+          <section key={phase} className={`panel stage tv-stage tv-${phase}${pictureReveal ? " picture-reveal" : ""}`}>
             {phase === "lobby" ? (
               <div className="lobby-stage">
                 <div className="lobby-brief">
@@ -683,6 +730,29 @@ export function HostPage() {
               <>
                 <p className="kicker" data-testid="host-phase">{phaseLabel(room)}</p>
                 <MissionBriefing doubleCount={room?.doubleCount ?? 1} />
+                <button
+                  type="button"
+                  className="stage-next"
+                  data-testid="stage-next"
+                  disabled={busy}
+                  onClick={goNext}
+                >
+                  Next &gt;
+                </button>
+              </>
+            ) : phase === "names" ? (
+              <>
+                <p className="kicker" data-testid="host-phase">{phaseLabel(room)}</p>
+                <UnusedNamesBoard players={players} />
+                <button
+                  type="button"
+                  className="stage-next"
+                  data-testid="stage-next"
+                  disabled={busy}
+                  onClick={goNext}
+                >
+                  Next &gt;
+                </button>
               </>
             ) : phase === "round1" ? (
               <>
@@ -692,15 +762,11 @@ export function HostPage() {
             ) : (
               <>
                 <p className="kicker" data-testid="host-phase">{phaseLabel(room)}</p>
-                <h1 className="tv-prompt" data-testid="host-prompt">{room?.prompt}</h1>
+                <h1 className="tv-prompt" data-testid="host-prompt">
+                  {pictureReveal ? "Matt's pictures in order" : room?.prompt}
+                </h1>
               </>
             )}
-
-            {room?.doubleCount && !clockLive && phase === "vote" ? (
-              <p className="done-card" data-testid="double-count">
-                {room.doubleCount === 1 ? "1 double agent is hiding" : `${room.doubleCount} double agents are hiding`}
-              </p>
-            ) : null}
 
             {phase === "vote" ? (
               <p className="muted" data-testid="vote-count">
@@ -760,7 +826,7 @@ export function HostPage() {
               </>
             ) : null}
 
-            {phase === "round3" && game ? (
+            {phase === "round3" && game && !pictureReveal ? (
               <div className={clockLive ? "tv-game-head live" : "tv-game-head"}>
                 <div className="clue-card">
                   {game.scoring === "pictionary" ? (
@@ -772,7 +838,9 @@ export function HostPage() {
                           : `Send up artist number ${currentPictionaryIndex(room!, game) + 1}`}
                     </p>
                   ) : null}
-                  {game.scoring === "pictionary" && clockLive ? null : <p>{game.rules}</p>}
+                  {game.scoring === "pictionary" && clockLive ? null : (
+                    <p>{game.rules}</p>
+                  )}
                   <p className="muted">
                     Game {(room?.gameIndex ?? 0) + 1} of {ROUND2_GAMES.length}
                     {game.scoring === "pictionary"
@@ -798,7 +866,7 @@ export function HostPage() {
 
             {phase === "awards" ? <PodiumReveal results={room?.results} step={awardStep} /> : null}
 
-            {scoringReady && room && game && !round2GameReady(room, game) ? (
+            {scoringReady && room && game && !round2GameReady(room, game) && !pictureReveal ? (
               <button
                 type="button"
                 className="score-call"
@@ -809,7 +877,34 @@ export function HostPage() {
               </button>
             ) : null}
 
-            {phase === "round3" && room?.teams && !clockLive ? (
+            {pictureReveal ? (
+              <PhotoSlideshow index={pictureSlide} onIndexChange={setPictureSlide} />
+            ) : null}
+
+            {pictureReveal && code ? (
+              <div className="picture-reveal-tools">
+                {scoringReady && room && game && !round2GameReady(room, game) ? (
+                  <button
+                    type="button"
+                    className="score-call"
+                    data-testid="score-call"
+                    onClick={() => setPanel("scoring")}
+                  >
+                    {scoreButtonLabel(room, game)}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="secondary"
+                  data-testid="timer-reset"
+                  onClick={() => void run(() => resetGameTimer(code))}
+                >
+                  Reset clock
+                </button>
+              </div>
+            ) : null}
+
+            {phase === "round3" && room?.teams && !clockLive && !pictureReveal ? (
               <GroupBoard room={room} players={players} />
             ) : null}
 

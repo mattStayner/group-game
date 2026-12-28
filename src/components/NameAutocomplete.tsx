@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { BOOK_NAMES } from "../lib/content";
 import { canonicalBookName } from "../lib/game";
 
@@ -18,6 +18,7 @@ function nameMatches(option: string, query: string): boolean {
 
 export function NameAutocomplete({ value, takenNames, disabled = false, onChange }: NameAutocompleteProps) {
   const listId = useId();
+  const rootRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(value);
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -34,6 +35,29 @@ export function NameAutocomplete({ value, takenNames, disabled = false, onChange
   useEffect(() => {
     setHighlight(0);
   }, [query]);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return undefined;
+
+    const reveal = () => {
+      if (document.activeElement?.id !== "cover-name") return;
+      root.scrollIntoView({ block: "start", inline: "nearest" });
+    };
+
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", reveal);
+    viewport?.addEventListener("scroll", reveal);
+    return () => {
+      viewport?.removeEventListener("resize", reveal);
+      viewport?.removeEventListener("scroll", reveal);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || query.trim().length === 0) return;
+    rootRef.current?.scrollIntoView({ block: "start", inline: "nearest" });
+  }, [open, query]);
 
   function choose(option: string) {
     onChange(option);
@@ -79,7 +103,7 @@ export function NameAutocomplete({ value, takenNames, disabled = false, onChange
   const activeId = showList && matches[highlight] ? `${listId}-${highlight}` : undefined;
 
   return (
-    <div className="name-autocomplete">
+    <div className="name-autocomplete" ref={rootRef}>
       <label htmlFor="cover-name">Type in the spy name you selected from the table</label>
       <input
         id="cover-name"
@@ -90,13 +114,17 @@ export function NameAutocomplete({ value, takenNames, disabled = false, onChange
         aria-controls={listId}
         aria-activedescendant={activeId}
         autoComplete="off"
+        autoCorrect="off"
         autoCapitalize="words"
         spellCheck={false}
         placeholder="Type the first few letters"
         value={query}
         disabled={disabled}
         onChange={(event) => onQueryChange(event.target.value)}
-        onFocus={() => setOpen(true)}
+        onFocus={() => {
+          setOpen(true);
+          rootRef.current?.scrollIntoView({ block: "start", inline: "nearest" });
+        }}
         onBlur={() => {
           window.setTimeout(() => setOpen(false), 120);
         }}
@@ -116,6 +144,7 @@ export function NameAutocomplete({ value, takenNames, disabled = false, onChange
                   aria-selected={index === highlight}
                   data-testid={`name-${option}`}
                   onMouseDown={(event) => event.preventDefault()}
+                  onPointerDown={(event) => event.preventDefault()}
                   onMouseEnter={() => setHighlight(index)}
                   onClick={() => choose(option)}
                 >

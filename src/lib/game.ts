@@ -47,6 +47,11 @@ export function canonicalBookName(name: string): string | null {
   return BOOK_NAMES.find((item) => item.toLowerCase() === needle) ?? null;
 }
 
+export function unusedBookNames(players: { name: string }[]): string[] {
+  const taken = new Set(players.map((player) => player.name.trim().toLowerCase()));
+  return BOOK_NAMES.filter((name) => !taken.has(name.toLowerCase()));
+}
+
 export function doubleCountFor(playerCount: number): number {
   if (playerCount >= 30) return 4;
   if (playerCount >= 16) return 3;

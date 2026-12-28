@@ -96,6 +96,14 @@ try {
       doubleCount: 1,
     })),
   );
+  await step("host opens the unused spy names", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
+      status: "live",
+      phase: "names",
+      round: 0,
+      prompt: "Cross these unused spy names off your list.",
+    })),
+  );
   await step("host updates the phase", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
       status: "live",

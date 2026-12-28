@@ -8,6 +8,7 @@ import {
   DANCE_SELECT_PROMPT,
   GAME_TITLE,
   HUNT_VOTE,
+  huntCountLine,
   huntNamePrompt,
   ROUND2_GAMES,
   VOTE_CATEGORIES,
@@ -40,6 +41,7 @@ import {
   dismissIntel,
   joinRoom,
   leaveAsk,
+  markPlayerOnline,
   readPlayerSession,
   recordContactIntel,
   recordDanceIntel,
@@ -47,6 +49,7 @@ import {
   respondToAsk,
   resumeIfRegistered,
   resumeRoom,
+  watchPlayerPresence,
   setDanceMark,
   submitHuntGuesses,
   submitVotes,
@@ -134,23 +137,99 @@ function VoteFlow({
 
 type PickStatus = { label: string; tone: "waiting" | "spy" | "double" };
 
+function HuntFlow({
+  players,
+  doubleCount,
+  huntIndex,
+  huntPicks,
+  busy,
+  onPick,
+  onBack,
+  onForward,
+  onSubmit,
+}: {
+  players: ConnectedPlayer[];
+  doubleCount: number;
+  huntIndex: number;
+  huntPicks: string[];
+  busy: boolean;
+  onPick: (picked: string) => void;
+  onBack: () => void;
+  onForward: () => void;
+  onSubmit: () => void;
+}) {
+  const needed = huntPickCount(doubleCount, players.length);
+  const lastVote = huntIndex >= needed - 1;
+  const picked = huntPicks[huntIndex];
+  const allPicked = huntPicks.filter(Boolean).length === needed;
+  const taken = huntPicks.filter((uid, index) => Boolean(uid) && index !== huntIndex);
+
+  return (
+    <>
+      <p className="muted">
+        {needed === 1 ? "Double agent" : `Double agent ${huntIndex + 1} of ${needed}`}
+      </p>
+      <div className="vote-progress" aria-hidden="true">
+        {VOTE_CATEGORIES.map((item) => (
+          <span key={item.id} className="done">
+            {item.emoji}
+          </span>
+        ))}
+        <span className="current">{HUNT_VOTE.emoji}</span>
+      </div>
+      <h1 data-testid="player-prompt">{huntCountLine(needed)}</h1>
+      <p className="muted" data-testid="hunt-vote-prompt">
+        {huntNamePrompt(needed, huntIndex)}
+      </p>
+      <DossierPick
+        players={players}
+        selected={picked ? [picked] : []}
+        disabledUids={taken}
+        onPick={onPick}
+      />
+      {huntIndex > 0 ? (
+        <button type="button" className="secondary" onClick={onBack}>
+          Previous
+        </button>
+      ) : null}
+      {!lastVote && picked ? (
+        <button type="button" className="secondary" onClick={onForward}>
+          Next
+        </button>
+      ) : null}
+      {lastVote ? (
+        <button
+          type="button"
+          data-testid="lock-guesses"
+          disabled={busy || !allPicked}
+          onClick={onSubmit}
+        >
+          Lock guesses
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 function DossierPick({
   players,
   selected,
   disabledUid,
+  disabledUids,
   statusFor,
   onPick,
 }: {
   players: ConnectedPlayer[];
   selected: string[];
   disabledUid?: string;
+  disabledUids?: string[];
   statusFor?: (uid: string) => PickStatus | null;
   onPick: (uid: string) => void;
 }) {
   return (
     <ul className="pick-grid">
       {players.map((player) => {
-        const disabled = player.uid === disabledUid;
+        const disabled = player.uid === disabledUid || Boolean(disabledUids?.includes(player.uid));
         const active = selected.includes(player.uid);
         const status = active ? statusFor?.(player.uid) : null;
         return (
@@ -527,6 +606,7 @@ export function PlayerPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [huntPicks, setHuntPicks] = useState<string[]>([]);
+  const [huntIndex, setHuntIndex] = useState(0);
   const danceQueue = useRef<Promise<void>>(Promise.resolve());
   const [votes, setVotes] = useState<PlayerVotes>({});
   const [voteIndex, setVoteIndex] = useState(0);
@@ -672,6 +752,8 @@ export function PlayerPage() {
     if (phase !== "vote") {
       if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
       setVoteIndex(0);
+      setHuntIndex(0);
+      setHuntPicks([]);
     }
   }, [phase]);
 
@@ -736,6 +818,22 @@ export function PlayerPage() {
     setSession(null);
     setError(room.phase === "lobby" ? "This dossier was removed. Register again." : "This phone is no longer in the game. Ask the host.");
   }, [session, ready, room, uid, me]);
+
+  useEffect(() => {
+    if (!session || !me) return undefined;
+    const stopWatching = watchPlayerPresence(session.code);
+    const reconnect = () => {
+      if (document.visibilityState !== "visible") return;
+      void markPlayerOnline(session.code).catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", reconnect);
+    window.addEventListener("pageshow", reconnect);
+    return () => {
+      stopWatching();
+      document.removeEventListener("visibilitychange", reconnect);
+      window.removeEventListener("pageshow", reconnect);
+    };
+  }, [session, me]);
 
   return (
     <main className="shell player-shell">
@@ -864,14 +962,18 @@ export function PlayerPage() {
         </section>
       ) : null}
 
-      {session && room && me && (phase === "lobby" || phase === "briefing") ? (
+      {session && room && me && (phase === "lobby" || phase === "briefing" || phase === "names") ? (
         <section className="panel player-stage" data-testid="player-state">
           <p className="kicker">You're in</p>
           <img className="selfie-preview" src={me.photo} alt="" />
           <h1>{me.name}</h1>
           <p className="room-chip">{session.code}</p>
           <p className="status" data-testid="player-prompt">
-            {phase === "briefing" ? "Look at the TV for your mission briefing" : "Waiting for the host"}
+            {phase === "briefing"
+              ? "Look at the TV for your mission briefing"
+              : phase === "names"
+                ? "Look at the TV and cross off unused spy names"
+                : "Waiting for the host"}
           </p>
           <DollNest />
         </section>
@@ -990,38 +1092,42 @@ export function PlayerPage() {
       {session && room && me && voteStage === "hunt" ? (
         <section className="panel player-stage" data-testid="player-state">
           <p className="kicker">Vote</p>
-          <p className="muted">
-            {VOTE_STEPS} of {VOTE_STEPS}
-          </p>
-          <div className="vote-progress" aria-hidden="true">
-            {VOTE_CATEGORIES.map((item) => (
-              <span key={item.id} className="done">
-                {item.emoji}
-              </span>
-            ))}
-            <span className="current">{HUNT_VOTE.emoji}</span>
-          </div>
-          <h1 data-testid="player-prompt">{huntNamePrompt(room.doubleCount)}</h1>
-          <p>Pick {huntNeeded === 1 ? "1 suspect" : `${huntNeeded} suspects`}.</p>
-          <DossierPick
+          <HuntFlow
             players={players}
-            selected={huntPicks}
+            doubleCount={huntNeeded}
+            huntIndex={Math.min(huntIndex, huntNeeded - 1)}
+            huntPicks={huntPicks}
+            busy={busy}
             onPick={(picked) => {
+              const slot = Math.min(huntIndex, huntNeeded - 1);
               setHuntPicks((current) => {
-                if (current.includes(picked)) return current.filter((item) => item !== picked);
-                if (current.length >= huntNeeded) return current;
-                return [...current, picked];
+                const next = current.slice();
+                if (next[slot] === picked) {
+                  next[slot] = "";
+                  return next;
+                }
+                next[slot] = picked;
+                return next;
               });
+              if (huntPicks[slot] === picked) return;
+              if (slot >= huntNeeded - 1) return;
+              if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
+              voteAdvanceTimer.current = window.setTimeout(() => {
+                setHuntIndex((current) => (current === slot ? Math.min(current + 1, huntNeeded - 1) : current));
+              }, 420);
             }}
+            onBack={() => {
+              if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
+              setHuntIndex((current) => Math.max(0, current - 1));
+            }}
+            onForward={() => {
+              if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
+              setHuntIndex((current) => Math.min(current + 1, huntNeeded - 1));
+            }}
+            onSubmit={() =>
+              void run(() => submitHuntGuesses(session.code, huntPicks.filter(Boolean)))
+            }
           />
-          <button
-            type="button"
-            data-testid="lock-guesses"
-            disabled={busy || huntPicks.length !== huntNeeded}
-            onClick={() => void run(() => submitHuntGuesses(session.code, huntPicks, players.length, room.doubleCount))}
-          >
-            Lock guesses
-          </button>
         </section>
       ) : null}
 

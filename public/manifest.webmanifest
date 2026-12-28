@@ -1,8 +1,8 @@
 {
   "name": "The Man Who Knew Too Little",
   "short_name": "Knew Too Little",
-  "start_url": "/",
-  "display": "standalone",
+  "start_url": "/play",
+  "display": "browser",
   "background_color": "#111417",
   "theme_color": "#111417",
   "icons": [

@@ -3,6 +3,7 @@ export type RoomStatus = "lobby" | "live" | "ended";
 export type RoomPhase =
   | "lobby"
   | "briefing"
+  | "names"
   | "round1"
   | "round2"
   | "round3"

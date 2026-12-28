@@ -97,6 +97,13 @@
   padding-top: 98px;
 }
 
+@media (max-width: 600px) {
+  .join-form .doll-nest {
+    width: min(168px, 58%);
+    padding-top: 44px;
+  }
+}
+
 .player-stage .doll-nest.dancing { padding-top: 26px; }
 
 /* Spy clock */
