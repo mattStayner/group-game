@@ -7,7 +7,7 @@ export const THANK_YOU_MESSAGE =
 
 export const PLAYER_MAX = 44;
 export const GROUP_COUNT = 6;
-export const DANCE_PARTNER_MAX = 5;
+export const DANCE_PARTNER_MAX = 6;
 export const ROUND1_TIMER_SECONDS = 600;
 export const NAME_MAX = 24;
 export const PHOTO_MAX_CHARS = 50000;
@@ -97,20 +97,20 @@ export const ROUND2_GAMES: Round2Game[] = [
   {
     id: "pictures",
     title: "Picture order",
-    rules: "Put Matt's pictures in order. You have 2 minutes. All right gets 6 names. Each miss drops one name.",
+    rules: "Put Matt's pictures in order. You have 2 minutes.",
     scoring: "accuracy",
     timerSeconds: 120,
   },
   {
     id: "dice",
     title: "Dice roll relay",
-    rules: "Each player rolls 5 dice until they all match, then passes to the next player. First group done gets 6 names, then 5, then 4, and so on.",
+    rules: "Each player rolls 5 dice until they all match, then passes to the next player. First group done wins.",
     scoring: "places",
   },
   {
     id: "pictionary",
     title: "Pictionary with lights",
-    rules: "One player from each group draws the secret object with a spy pen. After 30 seconds, use your lights and guess. The first group to guess gets 2 names.",
+    rules: "One player from each group draws the secret object with a spy pen. After 30 seconds, use your lights and guess. The first group to guess wins.",
     scoring: "pictionary",
     timerSeconds: 30,
     pictionaryRounds: PICTIONARY_ROUNDS,
@@ -118,14 +118,14 @@ export const ROUND2_GAMES: Round2Game[] = [
   {
     id: "tower",
     title: "Tallest tower",
-    rules: "Build a tower of cups on someone's back. You have 2 minutes. The tallest tower gets 6 names. Ties share.",
+    rules: "Build a tower of cups on someone's back. You have 2 minutes. The tallest tower wins.",
     scoring: "winners",
     timerSeconds: 120,
   },
   {
     id: "candy",
     title: "Candycane drop",
-    rules: "Two players drop a candycane into a bottle. You have 2 minutes. The most drops gets 6 names. Ties share.",
+    rules: "Two players drop a candycane into a bottle. You have 2 minutes. The most drops wins.",
     scoring: "winners",
     timerSeconds: 120,
   },
@@ -184,7 +184,7 @@ export const PHASE_PROMPTS: Record<string, string> = {
   lobby: "Pick a book name and take a selfie",
   round1: "Pick a spy to talk to.",
   round2: "Sasha dance",
-  round3: "Group games. Winners get loyal names",
+  round3: "Group games",
   reveal: THANK_YOU_MESSAGE,
   vote: "Vote on your phone. You cannot vote for yourself",
   awards: "Awards time",

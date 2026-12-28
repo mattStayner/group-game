@@ -244,6 +244,13 @@ try {
   await step("player cannot mark the dance done", () =>
     assertFails(set(ref(playerDb, "rooms/ABCD/danceDone"), true)),
   );
+  await step("player cannot start the dolls dancing", () =>
+    assertFails(set(ref(playerDb, "rooms/ABCD/dancePlaying"), true)),
+  );
+  await step("host starts and stops the dolls dancing", async () => {
+    await assertSucceeds(set(ref(hostDb, "rooms/ABCD/dancePlaying"), true));
+    await assertSucceeds(set(ref(hostDb, "rooms/ABCD/dancePlaying"), null));
+  });
   await step("host marks the dance done", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
       danceDone: true,

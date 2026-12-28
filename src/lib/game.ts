@@ -172,6 +172,20 @@ export function timerRemainingMs(timer: Room["timer"], now = Date.now()): number
   return Math.max(0, timer.remainingMs - (now - timer.startedAt));
 }
 
+/** True from the first start until the clock ends, including while paused. */
+export function timerInPlay(timer: Room["timer"]): boolean {
+  if (!timer || timer.ended) return false;
+  return timer.running || (timer.remainingMs > 0 && timer.remainingMs < timer.durationMs);
+}
+
+/** Scoring stays hidden until the game's clock ends. Games without a clock can be scored right away. */
+export function round2ScoringReady(room: Room, game: Round2Game | null): boolean {
+  if (!game) return false;
+  if (!game.timerSeconds || room.timer?.ended) return true;
+  const result = room.round2?.[game.id];
+  return Boolean(result?.granted || result?.pictionaryRoundGranted);
+}
+
 export function idleTimer(seconds: number): NonNullable<Room["timer"]> {
   const durationMs = Math.max(0, Math.floor(seconds) * 1000);
   return {

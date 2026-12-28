@@ -684,7 +684,7 @@ export async function markPictionaryWinner(code: string, winner: string) {
   await set(ref(database(), `rooms/${code}/round2/${game.id}/pictionaryWinner`), winner);
 }
 
-export async function grantRound2Intel(code: string) {
+async function sendRound2Intel(code: string) {
   const room = await readRoom(code);
   requireOpenGames(room);
   const game = currentRound2Game(room);
@@ -736,6 +736,24 @@ export async function grantRound2Intel(code: string) {
   await update(ref(database()), updates);
 }
 
+async function advanceAfterIntel(code: string) {
+  const room = await readRoom(code);
+  if (!gamesAreOpen(room)) return;
+  const game = currentRound2Game(room);
+  if (!game) return;
+  const result = room.round2?.[game.id];
+  if (game.scoring === "pictionary" && result?.pictionaryRoundGranted && !result.granted) {
+    await nextPictionaryRound(code);
+    return;
+  }
+  if (result?.granted) await nextPhase(code, room);
+}
+
+export async function grantRound2Intel(code: string) {
+  await sendRound2Intel(code);
+  await advanceAfterIntel(code);
+}
+
 export async function nextPictionaryRound(code: string) {
   const room = await readRoom(code);
   requireOpenGames(room);
@@ -781,10 +799,10 @@ export async function resetGameTimer(code: string) {
   await set(ref(database(), `rooms/${code}/timer`), timerWrite(idleTimer(seconds)));
 }
 
-export async function endGameTimer(code: string) {
+export async function endGameTimer(code: string, early = false) {
   const room = await readRoom(code);
   if (!phaseTimerSeconds(room) || !room.timer) return;
-  if (timerRemainingMs(room.timer) > 0 && room.timer.running) return;
+  if (!early && timerRemainingMs(room.timer) > 0 && room.timer.running) return;
   await set(ref(database(), `rooms/${code}/timer`), {
     durationMs: room.timer.durationMs,
     remainingMs: 0,
@@ -819,7 +837,7 @@ export async function nextPhase(code: string, room: Room) {
     if (!room.huntOpen) {
       const game = currentRound2Game(room);
       if (game && !round2GameReady(room, game)) {
-        throw new Error("Mark the winners and send intel before Next.");
+        throw new Error("Mark the winners and send intel to start the next game.");
       }
       const nextIndex = (room.gameIndex ?? 0) + 1;
       if (game && nextIndex < ROUND2_GAMES.length) {
@@ -1040,23 +1058,24 @@ export async function markDanceDone(code: string) {
   if (room.danceDone) return;
   await update(ref(database(), `rooms/${code}`), {
     danceDone: true,
+    dancePlaying: null,
     prompt: DANCE_SELECT_PROMPT,
   });
 }
 
-export async function submitDanceMarks(code: string, targetUids: string[]) {
+export async function setDancePlaying(code: string, playing: boolean) {
+  await set(ref(database(), `rooms/${code}/dancePlaying`), playing ? true : null);
+}
+
+export async function setDanceMark(code: string, targetUid: string, marked: boolean) {
   const user = await ensureUser();
   const room = await readRoom(code);
   if (room.phase !== "round2") throw new Error("The dance is over.");
   if (!room.danceDone) throw new Error("Wait until the dance is done.");
-  const unique = [...new Set(targetUids)].filter((uid) => uid !== user.uid && room.players?.[uid]);
-  if (unique.length > DANCE_PARTNER_MAX) {
-    throw new Error(`Mark up to ${DANCE_PARTNER_MAX} dance partners.`);
-  }
-  const marks: Record<string, true> = {};
-  for (const uid of unique) marks[uid] = true;
-  await set(ref(database(), `rooms/${code}/players/${user.uid}/danceMarks`), unique.length > 0 ? marks : null);
-  await recordDanceIntel(code);
+  if (targetUid === user.uid || !room.players?.[targetUid]) return;
+  const marks = room.players[user.uid]?.danceMarks ?? {};
+  if (marked && !marks[targetUid] && Object.keys(marks).length >= DANCE_PARTNER_MAX) return;
+  await set(ref(database(), `rooms/${code}/players/${user.uid}/danceMarks/${targetUid}`), marked ? true : null);
 }
 
 export async function recordDanceIntel(code: string) {
@@ -1066,18 +1085,16 @@ export async function recordDanceIntel(code: string) {
   if (!room.danceDone) throw new Error("Wait until the dance is done.");
   const marks = room.players?.[user.uid]?.danceMarks ?? {};
   const secret = await readSecret(code, user.uid);
-  const matched: Record<string, true> = {};
   for (const targetUid of Object.keys(marks)) {
     if (!danceMatched(room, user.uid, targetUid)) continue;
     if (secret?.checks?.[targetUid]) continue;
-    await writeCheck(code, user.uid, targetUid, false);
-    matched[targetUid] = true;
+    try {
+      await writeCheck(code, user.uid, targetUid, false);
+    } catch (err) {
+      const latest = await readRoom(code);
+      if (latest.phase === "round2" && danceMatched(latest, user.uid, targetUid)) throw err;
+    }
   }
-  if (Object.keys(matched).length === 0) return;
-  await set(ref(database(), `secrets/${code}/agents/${user.uid}/pendingIntel`), {
-    kind: "check",
-    names: matched,
-  } satisfies IntelReveal);
 }
 
 export async function dismissIntel(code: string) {

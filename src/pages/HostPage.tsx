@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import QRCode from "qrcode";
-import { HostPinDialog, type HostPinMode } from "../components/HostPinDialog";
+import { ConfirmDialog, HostDialog, HostMenu, useTileFit, type ConfirmPrompt } from "../components/HostChrome";
+import { DanceMusic } from "../components/DanceMusic";
 import { DollNest } from "../components/DollNest";
 import { Matryoshka } from "../components/Matryoshka";
 import { PhaseCurtain } from "../components/PhaseCurtain";
 import { HostBombTimer } from "../components/HostBombTimer";
 import { AWARD_SHOWS, GAME_TITLE, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GAMES, THANK_YOU_MESSAGE, round1HostBrief, round2HostDanceBrief, round2SelectBrief } from "../lib/content";
 import { emulatorMode } from "../lib/firebase";
-import { hostPinIsSet, saveHostPin, verifyHostPin } from "../lib/hostPin";
 import {
   accuracyNames,
   awardShowAt,
@@ -18,9 +18,11 @@ import {
   placeNames,
   podiumPlaces,
   round2GameReady,
+  round2ScoringReady,
   round2WinnersMarked,
   rowValue,
   teamIdsOf,
+  timerInPlay,
 } from "../lib/game";
 import {
   claimHostRoom,
@@ -39,21 +41,14 @@ import {
   nextPictionaryRound,
   registeredPlayers,
   removeLobbyPlayer,
+  setDancePlaying,
   startRound,
   toggleRound2WinnerTeam,
 } from "../lib/rooms";
 import { useRoom } from "../lib/useRoom";
-import type { ConnectedPlayer, Room, RoomResults } from "../types";
+import type { ConnectedPlayer, Room, RoomResults, Round2Game } from "../types";
 
 const AWARD_STEP_KEY = "party.awardStep";
-const UNLOCK_MS = 2 * 60 * 1000;
-
-type PinPrompt = {
-  mode: HostPinMode;
-  title: string;
-  detail?: string;
-  run?: () => void | Promise<void>;
-};
 
 function phaseLabel(room: Room | null): string {
   const phase = room?.phase ?? "lobby";
@@ -67,6 +62,25 @@ function phaseLabel(room: Room | null): string {
   return "Ended";
 }
 
+function nextStepLabel(room: Room): string {
+  if (room.phase === "round1") return "Round 2 · Sasha dance";
+  if (room.phase === "round2") return "Round 3 · Group games";
+  if (room.phase === "round3") {
+    if (room.huntOpen) return "the double agent reveal";
+    return ROUND2_GAMES[(room.gameIndex ?? 0) + 1]?.title ?? "Name the double agents";
+  }
+  if (room.phase === "reveal") return "voting";
+  if (room.phase === "vote") return "the awards";
+  return "the next round";
+}
+
+function scoreButtonLabel(room: Room, game: Round2Game): string {
+  if (game.scoring === "accuracy") return "Score the pictures";
+  if (game.scoring === "places") return "Mark finish order";
+  if (game.scoring === "winners") return "Pick the winning group";
+  return room.round2?.[game.id]?.pictionaryRoundGranted ? "Go to the next drawing" : "Pick who guessed first";
+}
+
 function GroupBoard({ room, players }: { room: Room; players: ConnectedPlayer[] }) {
   const teams = Object.entries(room.teams ?? {});
   return (
@@ -76,7 +90,7 @@ function GroupBoard({ room, players }: { room: Room; players: ConnectedPlayer[] 
         return (
           <section key={teamId} className="group-card">
             <h2>Group {index + 1}</h2>
-            <DossierGrid players={group} />
+            <FittedDossiers players={group} max={96} />
           </section>
         );
       })}
@@ -84,7 +98,25 @@ function GroupBoard({ room, players }: { room: Room; players: ConnectedPlayer[] 
   );
 }
 
-function DossierGrid({ players }: { players: ConnectedPlayer[] }) {
+function FittedDossiers({ players, max }: { players: ConnectedPlayer[]; max: number }) {
+  const { ref, style } = useTileFit(players.length, max);
+  if (players.length === 0) return <p className="muted">Waiting for agents to register.</p>;
+  return (
+    <div className="fit-grid" ref={ref} style={style}>
+      <DossierGrid players={players} />
+    </div>
+  );
+}
+
+function DossierGrid({
+  players,
+  onRemove,
+  busy = false,
+}: {
+  players: ConnectedPlayer[];
+  onRemove?: (player: ConnectedPlayer) => void;
+  busy?: boolean;
+}) {
   if (players.length === 0) return <p className="muted">Waiting for agents to register.</p>;
   return (
     <ul className="dossier-grid" data-testid="player-list">
@@ -93,6 +125,18 @@ function DossierGrid({ players }: { players: ConnectedPlayer[] }) {
           <img src={player.photo} alt="" />
           <p title={player.name}>{player.name}</p>
           {player.connected ? null : <span className="offline-label">Offline</span>}
+          {onRemove ? (
+            <button
+              type="button"
+              className="secondary"
+              data-testid={`remove-${player.uid}`}
+              aria-label={`Remove ${player.name}`}
+              disabled={busy}
+              onClick={() => onRemove(player)}
+            >
+              Remove
+            </button>
+          ) : null}
         </li>
       ))}
     </ul>
@@ -101,7 +145,7 @@ function DossierGrid({ players }: { players: ConnectedPlayer[] }) {
 
 function DoubleAgentReveal({ players }: { players: ConnectedPlayer[] }) {
   return (
-    <ul className="doll-reveal" data-testid="double-reveal">
+    <ul className="doll-reveal" data-testid="double-reveal" style={{ "--n": Math.max(1, players.length) } as CSSProperties}>
       {players.map((player, index) => (
         <li key={player.uid} style={{ "--i": index } as CSSProperties}>
           <Matryoshka tone={index % 2 === 0 ? "crimson" : "ink"} photo={player.photo} />
@@ -143,31 +187,40 @@ function PodiumReveal({
       </p>
       {beat === 0 ? (
         <p className="dance-call">
-          {hasAny ? "Tap Next to reveal third place, then second, then first." : "No winner for this category."}
+          {hasAny ? "Choose Next from the menu to reveal third place, then second, then first." : "No winner for this category."}
         </p>
       ) : null}
-      {revealed.map((item) => (
-        <section key={item.place} className={item.place === 1 ? "podium-place first" : "podium-place"}>
-          <p className="place-label">
-            <span aria-hidden="true">{item.emoji}</span> {item.label}
-          </p>
-          <ul className="winner-list">
-            {winnersFor(item.place).map((row) => (
-              <li key={row.uid}>
-                <img src={row.photo} alt="" />
-                <div>
-                  <p className="winner-name">{row.name}</p>
-                  <p className="muted">
-                    {"score" in row
-                      ? `${rowValue(row)} correct`
-                      : `${rowValue(row)} ${rowValue(row) === 1 ? "vote" : "votes"}`}
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+      <div className="podium-row">
+        {revealed.map((item) => (
+          <section key={item.place} className={item.place === 1 ? "podium-place first" : "podium-place"}>
+            <p className="place-label">
+              <span aria-hidden="true">{item.emoji}</span> {item.label}
+            </p>
+            <WinnerList rows={winnersFor(item.place)} max={item.place === 1 ? 180 : 120} />
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function WinnerList({ rows, max }: { rows: ReturnType<typeof podiumPlaces>["first"]; max: number }) {
+  const { ref, style } = useTileFit(rows.length, max, 2);
+  return (
+    <div className="fit-grid winner-fit" ref={ref} style={style}>
+      <ul className="winner-list">
+        {rows.map((row) => (
+          <li key={row.uid}>
+            <img src={row.photo} alt="" />
+            <p className="winner-name" title={row.name}>{row.name}</p>
+            <p className="muted">
+              {"score" in row
+                ? `${rowValue(row)} correct`
+                : `${rowValue(row)} ${rowValue(row) === 1 ? "vote" : "votes"}`}
+            </p>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -179,22 +232,15 @@ export function HostPage() {
   const [copied, setCopied] = useState(false);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [awardStep, setAwardStep] = useState(0);
-  const [pinSet, setPinSet] = useState(() => hostPinIsSet());
-  const [unlocked, setUnlocked] = useState(false);
-  const [unlockAt, setUnlockAt] = useState(0);
-  const [pinPrompt, setPinPrompt] = useState<PinPrompt | null>(() =>
-    hostPinIsSet()
-      ? null
-      : {
-          mode: "setup",
-          title: "Set a host PIN",
-          detail: "This PIN locks laptop controls so a tap cannot skip a round, end the game, or remove a player.",
-        },
-  );
-  const [pinError, setPinError] = useState<string | null>(null);
-  const [pinBusy, setPinBusy] = useState(false);
-  const pendingAction = useRef<(() => void | Promise<void>) | null>(null);
+  const [musicPlaying, setMusicPlaying] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [panel, setPanel] = useState<"players" | "scoring" | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmPrompt | null>(null);
   const { room, error: roomError } = useRoom(code);
+  const roomRef = useRef(room);
+  useEffect(() => {
+    roomRef.current = room;
+  }, [room]);
 
   useEffect(() => {
     document.title = `Host · ${GAME_TITLE}`;
@@ -239,6 +285,18 @@ export function HostPage() {
   const liveCount = connectedPlayers(room).length;
   const phase = room?.phase ?? "lobby";
   const game = room ? currentRound2Game(room) : null;
+  const scoringOpen = phase === "round3" && Boolean(room && game && !room.huntOpen);
+  const scoringReady = scoringOpen && Boolean(room && round2ScoringReady(room, game));
+  const clockLive = scoringOpen && timerInPlay(room?.timer);
+  const danceOpen = phase === "round2" && !room?.danceDone;
+
+  // Phones cannot hear the TV's audio element, so the room tells their dolls when to dance.
+  useEffect(() => {
+    if (!code || !danceOpen) return;
+    setDancePlaying(code, musicPlaying).catch((err: unknown) => {
+      console.warn("Could not sync the dance music to phones.", err);
+    });
+  }, [code, danceOpen, musicPlaying]);
 
   useEffect(() => {
     if (!code) return;
@@ -256,43 +314,15 @@ export function HostPage() {
   }, [players, room?.reveal?.doubles]);
 
   useEffect(() => {
-    if (!unlocked) return undefined;
-    const remaining = Math.max(0, unlockAt + UNLOCK_MS - Date.now());
-    const timer = window.setTimeout(() => setUnlocked(false), remaining);
-    return () => window.clearTimeout(timer);
-  }, [unlocked, unlockAt]);
+    setPanel(null);
+    setConfirm(null);
+  }, [code, phase, room?.gameIndex, room?.huntOpen]);
 
-  function bumpUnlock() {
-    setUnlocked(true);
-    setUnlockAt(Date.now());
-  }
-
-  function requestUnlock(after?: () => void | Promise<void>) {
-    pendingAction.current = after ?? null;
-    setPinError(null);
-    setPinPrompt({
-      mode: "unlock",
-      title: "Unlock laptop controls",
-      detail: "Enter the host PIN.",
-    });
-  }
-
-  function requirePin(title: string, detail: string, action: () => void | Promise<void>) {
-    if (!pinSet) {
-      setPinPrompt({
-        mode: "setup",
-        title: "Set a host PIN",
-        detail: "This PIN locks laptop controls so a tap cannot skip a round, end the game, or remove a player.",
-      });
-      return;
-    }
-    pendingAction.current = action;
-    setPinError(null);
-    setPinPrompt({ mode: "confirm", title, detail, run: action });
-  }
+  useEffect(() => {
+    if (!scoringReady) setPanel((current) => (current === "scoring" ? null : current));
+  }, [scoringReady]);
 
   async function run(action: () => Promise<void>) {
-    bumpUnlock();
     setBusy(true);
     setError(null);
     try {
@@ -304,42 +334,14 @@ export function HostPage() {
     }
   }
 
-  async function submitPin(pins: { pin: string; nextPin?: string }) {
-    if (!pinPrompt) return;
-    setPinBusy(true);
-    setPinError(null);
-    try {
-      if (pinPrompt.mode === "setup") {
-        await saveHostPin(pins.pin);
-        setPinSet(true);
-        bumpUnlock();
-        setPinPrompt(null);
-        return;
-      }
-      if (!(await verifyHostPin(pins.pin))) {
-        setPinError("That PIN is wrong.");
-        return;
-      }
-      if (pinPrompt.mode === "change") {
-        if (!pins.nextPin) {
-          setPinError("Enter a new 4-digit PIN.");
-          return;
-        }
-        await saveHostPin(pins.nextPin);
-        bumpUnlock();
-        setPinPrompt(null);
-        return;
-      }
-      const after = pendingAction.current ?? pinPrompt.run ?? null;
-      pendingAction.current = null;
-      setPinPrompt(null);
-      if (pinPrompt.mode === "unlock") bumpUnlock();
-      if (after) await after();
-    } catch (err) {
-      setPinError(describeError(err));
-    } finally {
-      setPinBusy(false);
-    }
+  function confirmEnd() {
+    if (!code) return;
+    setConfirm({
+      title: "End the game?",
+      detail: "This ends the game for everyone.",
+      label: "End game",
+      run: () => run(() => endRoom(code)),
+    });
   }
 
   async function copyLink() {
@@ -352,12 +354,153 @@ export function HostPage() {
     }
   }
 
+  function goNext() {
+    if (!room || !code) return;
+    if (phase === "awards") {
+      const next = nextAwardStep(awardStep, room.results);
+      if (next === null) {
+        confirmEnd();
+        return;
+      }
+      const advance = () => {
+        setAwardStep(next);
+        sessionStorage.setItem(awardStepKey(code), String(next));
+      };
+      const upcoming = awardShowAt(next);
+      if (upcoming.categoryIndex === awardShowAt(awardStep).categoryIndex) {
+        advance();
+        return;
+      }
+      setConfirm({
+        title: "Move to the next award?",
+        detail: `This leaves ${awardShowAt(awardStep).show.title} and starts ${upcoming.show.title}.`,
+        label: "Next award",
+        run: advance,
+      });
+      return;
+    }
+    if (phase === "round3" && !room.huntOpen && game && !round2GameReady(room, game)) {
+      setError(scoringReady ? "Mark the winners and send intel to start the next game." : "Finish the clock, then mark the winners.");
+      return;
+    }
+    setError(null);
+    setConfirm({
+      title: "Move to the next round?",
+      detail: `This ends ${scoringOpen && game ? game.title : phaseLabel(room)} and moves everyone to ${nextStepLabel(room)}.`,
+      label: "Move on",
+      run: () => run(() => nextPhase(code, roomRef.current ?? room)),
+    });
+  }
+
   return (
     <main className="shell host-shell">
       <header className="topbar">
         <p className="brand"><Matryoshka />{GAME_TITLE}</p>
         <p className="role">Host TV</p>
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
+        {code ? (
+          <HostMenu open={menuOpen} onOpenChange={setMenuOpen}>
+            {phase !== "lobby" ? (
+              <button type="button" role="menuitem" data-testid="show-players" onClick={() => setPanel("players")}>
+                Players ({players.length})
+              </button>
+            ) : null}
+            {phase !== "lobby" ? <hr /> : null}
+            {phase === "lobby" ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="primary"
+                data-testid="start"
+                disabled={busy}
+                onClick={() =>
+                  setConfirm({
+                    title: "Start the game?",
+                    detail: "This closes the lobby and starts round 1.",
+                    label: "Start game",
+                    run: () => run(() => startRound(code)),
+                  })
+                }
+              >
+                Start game
+              </button>
+            ) : null}
+            {phase === "round2" && !room?.danceDone ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="primary"
+                data-testid="dance-done"
+                disabled={busy}
+                onClick={() =>
+                  setConfirm({
+                    title: "End the dance?",
+                    detail: "Players will start marking who they danced with.",
+                    label: "Dance done",
+                    run: () => run(() => markDanceDone(code)),
+                  })
+                }
+              >
+                Dance done
+              </button>
+            ) : phase !== "lobby" && phase !== "ended" ? (
+              <button type="button" role="menuitem" className="primary" data-testid="next" disabled={busy} onClick={goNext}>
+                Next
+              </button>
+            ) : null}
+            {phase === "ended" ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="primary"
+                disabled={busy}
+                onClick={() =>
+                  setConfirm({
+                    title: "Start a new room?",
+                    detail: "This closes this room and makes a new code.",
+                    label: "New room",
+                    run: () => run(async () => setCode(await createFreshRoom())),
+                  })
+                }
+              >
+                New room
+              </button>
+            ) : null}
+            {scoringReady ? (
+              <button type="button" role="menuitem" data-testid="show-scoring" onClick={() => setPanel("scoring")}>
+                Score groups
+              </button>
+            ) : null}
+            {phase === "lobby" && players.length > 0 ? (
+              <button type="button" role="menuitem" data-testid="manage-players" onClick={() => setPanel("players")}>
+                Manage players
+              </button>
+            ) : null}
+            {phase === "round1" ? (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="clear-handshakes"
+                disabled={busy}
+                onClick={() =>
+                  setConfirm({
+                    title: "Clear stuck conversations?",
+                    detail: "If two phones freeze during a conversation, this lets those spies ask again. It resets every open conversation.",
+                    label: "Clear",
+                    run: () => run(() => clearStuckHandshakes(code)),
+                  })
+                }
+              >
+                Clear stuck conversations
+              </button>
+            ) : null}
+            {phase !== "ended" ? (
+              <button type="button" role="menuitem" data-testid="end" disabled={busy} onClick={confirmEnd}>
+                End game
+              </button>
+            ) : null}
+          </HostMenu>
+        ) : null}
       </header>
 
       {error || roomError ? (
@@ -369,26 +512,40 @@ export function HostPage() {
       {code ? (
         <>
           <PhaseCurtain phase={room?.phase} label={phaseLabel(room)} />
-          <section key={phase} className="panel stage tv-stage">
+          <section key={phase} className={`panel stage tv-stage tv-${phase}`}>
             {phase === "lobby" ? (
               <div className="lobby-stage">
-                <div>
+                <div className="lobby-join">
                   <p className="kicker">Room code</p>
                   <h1 className="room-code" data-testid="room-code">{code}</h1>
                   <p className="join-line">
                     Agents open{" "}
                     <a href={joinUrl}>{joinUrl.replace(/^https?:\/\//, "")}</a>
                   </p>
-                  <div className="row">
-                    <button type="button" className="secondary" onClick={() => void copyLink()}>
-                      {copied ? "Copied" : "Copy join link"}
-                    </button>
+                  <div className="lobby-qr">
+                    {qrUrl ? <img className="qr" src={qrUrl} alt={`QR code to join room ${code}`} /> : null}
+                    <div>
+                      <p className="phase" data-testid="host-phase">{phaseLabel(room)}</p>
+                      <p className="prompt" data-testid="host-prompt">{room?.prompt}</p>
+                      <button type="button" className="secondary" onClick={() => void copyLink()}>
+                        {copied ? "Copied" : "Copy join link"}
+                      </button>
+                    </div>
                   </div>
-                  {qrUrl ? <img className="qr" src={qrUrl} alt={`QR code to join room ${code}`} /> : null}
+                  <div className="lobby-art">
+                    <div className="tv-art">
+                      <DollNest />
+                    </div>
+                    <p className="stamp" lang="ru">Совершенно секретно</p>
+                  </div>
                 </div>
-                <div className="lobby-art">
-                  <DollNest />
-                  <p className="stamp" lang="ru">Совершенно секретно</p>
+                <div className="lobby-players">
+                  <div className="panel-head dossier-head">
+                    <h2>Dossiers</h2>
+                    <p className="muted">{liveCount} phones connected</p>
+                    <p className="count" data-testid="player-count">{players.length}</p>
+                  </div>
+                  <FittedDossiers players={players} max={140} />
                 </div>
               </div>
             ) : phase === "awards" ? (
@@ -410,29 +567,21 @@ export function HostPage() {
               </>
             )}
 
-            {phase === "lobby" ? (
-              <>
-                <p className="phase" data-testid="host-phase">{phaseLabel(room)}</p>
-                <p className="prompt" data-testid="host-prompt">{room?.prompt}</p>
-              </>
-            ) : null}
-
-            {room?.doubleCount && phase !== "lobby" && phase !== "round1" && phase !== "reveal" && phase !== "awards" && phase !== "ended" ? (
+            {room?.doubleCount && !clockLive && phase !== "lobby" && phase !== "round1" && phase !== "reveal" && phase !== "awards" && phase !== "ended" ? (
               <p className="done-card" data-testid="double-count">
                 {room.doubleCount === 1 ? "1 double agent is hiding" : `${room.doubleCount} double agents are hiding`}
               </p>
             ) : null}
 
             {phase === "round1" && code ? (
-              <>
+              <div className="tv-center">
                 <HostBombTimer
                   code={code}
                   timer={room?.timer}
                   durationSeconds={ROUND1_TIMER_SECONDS}
                   silent
-                  label="Timer"
                 />
-              </>
+              </div>
             ) : null}
 
             {phase === "round2" ? (
@@ -440,12 +589,15 @@ export function HostPage() {
                 <p className="dance-call">
                   {room?.danceDone ? round2SelectBrief() : round2HostDanceBrief()}
                 </p>
-                <DollNest dancing={!room?.danceDone} className="tv-dance" />
+                <div className="tv-art">
+                  <DollNest dancing={!room?.danceDone} still={!room?.danceDone && !musicPlaying} className="tv-dance" />
+                </div>
+                {room?.danceDone ? null : <DanceMusic playing={musicPlaying} onPlayingChange={setMusicPlaying} />}
               </>
             ) : null}
 
             {phase === "round3" && !room?.huntOpen && game ? (
-              <>
+              <div className={clockLive ? "tv-game-head live" : "tv-game-head"}>
                 <div className="clue-card">
                   <p>{game.rules}</p>
                   <p className="muted">
@@ -458,7 +610,7 @@ export function HostPage() {
                 {game.timerSeconds && code ? (
                   <HostBombTimer code={code} timer={room?.timer} durationSeconds={game.timerSeconds} />
                 ) : null}
-              </>
+              </div>
             ) : null}
 
             {phase === "reveal" ? (
@@ -473,386 +625,236 @@ export function HostPage() {
 
             {phase === "awards" ? <PodiumReveal results={room?.results} step={awardStep} /> : null}
 
-            {phase === "round3" && room?.teams && !room.huntOpen ? (
+            {scoringReady && room && game && !round2GameReady(room, game) ? (
+              <button
+                type="button"
+                className="score-call"
+                data-testid="score-call"
+                onClick={() => setPanel("scoring")}
+              >
+                {scoreButtonLabel(room, game)}
+              </button>
+            ) : null}
+
+            {phase === "round3" && room?.teams && !room.huntOpen && !clockLive ? (
               <GroupBoard room={room} players={players} />
             ) : null}
 
-            {phase !== "reveal" && phase !== "awards" && !(phase === "round3" && !room?.huntOpen) ? (
-              <>
-                <div className="panel-head dossier-head">
-                  <h2>Dossiers</h2>
-                  <p className="count" data-testid="player-count">{players.length}</p>
-                </div>
-                <p className="muted">{liveCount} phones connected</p>
-                <DossierGrid players={players} />
-              </>
-            ) : null}
-
-            {phase === "round3" && !room?.huntOpen ? (
-              <p className="muted">{liveCount} phones connected</p>
+            {(phase === "round3" && room?.huntOpen) || phase === "vote" || phase === "ended" ? (
+              <div className="tv-art">
+                <DollNest />
+              </div>
             ) : null}
           </section>
 
-          <section className="panel host-controls">
-            <div className="panel-head">
-              <p className="kicker">Laptop controls</p>
-              {pinSet && unlocked ? (
-                <div className="row">
-                  <button
-                    type="button"
-                    className="secondary"
-                    data-testid="change-pin"
-                    onClick={() => {
-                      setPinError(null);
-                      setPinPrompt({
-                        mode: "change",
-                        title: "Change host PIN",
-                        detail: "Enter the current PIN, then the new one.",
-                      });
-                    }}
-                  >
-                    Change PIN
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary"
-                    data-testid="lock-controls"
-                    onClick={() => setUnlocked(false)}
-                  >
-                    Lock
-                  </button>
-                </div>
-              ) : null}
-            </div>
-            {!pinSet ? (
-              <div className="host-lock" data-testid="controls-locked">
-                <p>Set a host PIN before using laptop controls.</p>
-                <button
-                  type="button"
-                  data-testid="setup-pin"
-                  onClick={() =>
-                    setPinPrompt({
-                      mode: "setup",
-                      title: "Set a host PIN",
-                      detail: "This PIN locks laptop controls so a tap cannot skip a round, end the game, or remove a player.",
-                    })
-                  }
-                >
-                  Set PIN
-                </button>
-              </div>
-            ) : !unlocked ? (
-              <div className="host-lock" data-testid="controls-locked">
-                <p>Controls are locked so a tap cannot skip a round, end the game, or remove a player.</p>
-                <button type="button" data-testid="unlock-controls" onClick={() => requestUnlock()}>
-                  Unlock
-                </button>
-              </div>
-            ) : (
-              <>
-                <div className="controls">
-                  <button
-                    type="button"
-                    data-testid="start"
-                    disabled={busy || phase !== "lobby"}
-                    onClick={() =>
-                      requirePin("Start the game", "Enter the host PIN to start.", () => run(() => startRound(code)))
-                    }
-                  >
-                    Start
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="next"
-                    disabled={busy || phase === "lobby" || phase === "ended" || (phase === "round2" && !room?.danceDone)}
-                    onClick={() => {
-                      if (!room) return;
-                      if (phase === "awards") {
-                        const next = nextAwardStep(awardStep, room.results);
-                        if (next === null) {
-                          requirePin("End the game", "Enter the host PIN to end the game.", () =>
-                            run(() => endRoom(code)),
-                          );
-                          return;
-                        }
-                        bumpUnlock();
-                        setAwardStep(next);
-                        sessionStorage.setItem(awardStepKey(code), String(next));
-                        return;
-                      }
-                      void run(() => nextPhase(code, room));
-                    }}
-                  >
-                    Next
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary"
-                    data-testid="end"
-                    disabled={busy || phase === "ended"}
-                    onClick={() =>
-                      requirePin("End the game", "Enter the host PIN to end the game.", () => run(() => endRoom(code)))
-                    }
-                  >
-                    End
-                  </button>
-                  {phase === "ended" ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        requirePin("Start a new room", "Enter the host PIN to close this room and make a new code.", async () => {
-                          await run(async () => setCode(await createFreshRoom()));
-                        })
-                      }
-                    >
-                      New room
-                    </button>
-                  ) : null}
-                </div>
+          <HostDialog
+            open={panel === "players"}
+            title={`Dossiers · ${players.length}`}
+            onClose={() => setPanel(null)}
+            className="players-dialog"
+            testId="players-dialog"
+          >
+            <p className="muted">{liveCount} phones connected</p>
+            {phase === "lobby" ? (
+              <p className="muted">Remove a dossier if someone registered twice or picked the wrong name.</p>
+            ) : null}
+            {error ? <p className="banner" role="alert">{error}</p> : null}
+            <DossierGrid
+              players={players}
+              busy={busy}
+              onRemove={
+                phase === "lobby"
+                  ? (player) =>
+                      setConfirm({
+                        title: `Remove ${player.name}?`,
+                        detail: `This removes ${player.name} from the lobby.`,
+                        label: "Remove",
+                        run: () => run(() => removeLobbyPlayer(code, player.uid)),
+                      })
+                  : undefined
+              }
+            />
+          </HostDialog>
 
-                {phase === "round2" ? (
-                  <div className="host-game" data-testid="dance-controls">
-                    {room?.danceDone ? (
-                      <p className="muted">Players are marking who they danced with.</p>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          data-testid="dance-done"
-                          disabled={busy}
-                          onClick={() => void run(() => markDanceDone(code))}
-                        >
-                          Dance done
-                        </button>
-                        <p className="muted">Tap Dance done when the song ends.</p>
-                      </>
-                    )}
-                  </div>
-                ) : null}
-
-                {phase === "round1" ? (
-                  <div className="host-recover">
-                    <p className="muted">If two phones freeze during a conversation, clear them and let those spies ask again.</p>
-                    <button
-                      type="button"
-                      className="secondary"
-                      data-testid="clear-handshakes"
-                      disabled={busy}
-                      onClick={() =>
-                        requirePin(
-                          "Clear stuck conversations",
-                          "Enter the host PIN to reset every open conversation.",
-                          () => run(() => clearStuckHandshakes(code)),
-                        )
-                      }
-                    >
-                      Clear stuck conversations
-                    </button>
-                  </div>
-                ) : null}
-
-                {phase === "lobby" && players.length > 0 ? (
-                  <div className="host-recover" data-testid="lobby-remove">
-                    <p className="muted">Remove a dossier if someone registered twice or picked the wrong name.</p>
-                    <ul className="host-agent-list">
-                      {players.map((player) => (
-                        <li key={player.uid}>
-                          <span>{player.name}{player.connected ? "" : " · offline"}</span>
-                          <button
-                            type="button"
-                            className="secondary"
-                            data-testid={`remove-${player.uid}`}
-                            disabled={busy}
-                            onClick={() =>
-                              requirePin(
-                                `Remove ${player.name}`,
-                                `Enter the host PIN to remove ${player.name} from the lobby.`,
-                                () => run(() => removeLobbyPlayer(code, player.uid)),
-                              )
-                            }
-                          >
-                            Remove
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-
-                {phase === "round3" && room && game && !room.huntOpen ? (
-                  <div className="host-game" data-testid="round2-controls">
-                    <h2>{game.title}</h2>
-                    {game.scoring === "accuracy" ? (
-                      teamIdsOf(room).map((teamId, index) => (
-                        <div key={teamId} className="winner-pick">
-                          <p>
-                            Group {index + 1}
-                            {typeof room.round2?.[game.id]?.misses?.[teamId] === "number"
-                              ? ` · ${accuracyNames(room.round2[game.id].misses![teamId])} names`
-                              : ""}
-                          </p>
-                          <div className="controls">
-                            {[0, 1, 2, 3, 4, 5, 6].map((misses) => (
-                              <button
-                                key={misses}
-                                type="button"
-                                className={room.round2?.[game.id]?.misses?.[teamId] === misses ? undefined : "secondary"}
-                                data-testid={`miss-${teamId}-${misses}`}
-                                disabled={busy || Boolean(room.round2?.[game.id]?.granted)}
-                                onClick={() => void run(() => markRound2Misses(code, teamId, misses))}
-                              >
-                                {misses === 0 ? "All right" : misses === 6 ? "6+ misses" : `${misses} miss${misses === 1 ? "" : "es"}`}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ))
-                    ) : null}
-                    {game.scoring === "places" ? (
-                      <>
-                        <p className="muted">Tap a group when they finish. Keep going until every group is done.</p>
-                        <div className="controls">
-                          {teamIdsOf(room).map((teamId, index) => {
-                            const place = room.round2?.[game.id]?.places?.[teamId];
-                            return (
-                              <button
-                                key={teamId}
-                                type="button"
-                                className={place ? undefined : "secondary"}
-                                data-testid={`place-${teamId}`}
-                                disabled={busy || Boolean(place) || Boolean(room.round2?.[game.id]?.granted)}
-                                onClick={() => void run(() => markRound2NextPlace(code, teamId))}
-                              >
-                                {place ? `Group ${index + 1} · ${place} · ${placeNames(place)} names` : `Group ${index + 1} finished`}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={busy || Boolean(room.round2?.[game.id]?.granted)}
-                          onClick={() => void run(() => clearRound2Places(code))}
-                        >
-                          Reset finish order
-                        </button>
-                      </>
-                    ) : null}
-                    {game.scoring === "winners" ? (
+          {scoringReady && room && game ? (
+            <HostDialog
+              open={panel === "scoring"}
+              title={game.title}
+              onClose={() => setPanel(null)}
+              className="scoring-dialog"
+              testId="scoring-dialog"
+            >
+              {error ? <p className="banner" role="alert">{error}</p> : null}
+              <div className="host-game" data-testid="round2-controls">
+                {game.scoring === "accuracy" ? (
+                  teamIdsOf(room).map((teamId, index) => (
+                    <div key={teamId} className="winner-pick">
+                      <p>
+                        Group {index + 1}
+                        {typeof room.round2?.[game.id]?.misses?.[teamId] === "number"
+                          ? ` · ${accuracyNames(room.round2[game.id].misses![teamId])} names`
+                          : ""}
+                      </p>
                       <div className="controls">
-                        {teamIdsOf(room).map((teamId, index) => (
+                        {[0, 1, 2, 3, 4, 5, 6].map((misses) => (
                           <button
-                            key={teamId}
+                            key={misses}
                             type="button"
-                            className={room.round2?.[game.id]?.winnerTeams?.[teamId] ? undefined : "secondary"}
-                            data-testid={`win-group-${teamId}`}
+                            className={room.round2?.[game.id]?.misses?.[teamId] === misses ? undefined : "secondary"}
+                            data-testid={`miss-${teamId}-${misses}`}
                             disabled={busy || Boolean(room.round2?.[game.id]?.granted)}
-                            onClick={() => void run(() => toggleRound2WinnerTeam(code, teamId))}
+                            onClick={() => void run(() => markRound2Misses(code, teamId, misses))}
                           >
-                            Group {index + 1} wins
+                            {misses === 0 ? "All right" : misses === 6 ? "6+ misses" : `${misses} miss${misses === 1 ? "" : "es"}`}
                           </button>
                         ))}
                       </div>
-                    ) : null}
-                    {game.scoring === "pictionary" ? (
-                      <>
-                        <p className="muted">
-                          Drawing {currentPictionaryIndex(room, game) + 1} of {pictionaryRoundCount(game)}. Drawers see the object on their phones.
-                        </p>
-                        <ul className="intel-list">
-                          {teamIdsOf(room).map((teamId, index) => {
-                            const uid = room.round2?.[game.id]?.pictionaryDrawers?.[teamId];
-                            const drawer = players.find((player) => player.uid === uid);
-                            return (
-                              <li key={teamId}>
-                                Group {index + 1} drawer: {drawer?.name ?? "Waiting"}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                        <div className="controls">
-                          {teamIdsOf(room).map((teamId, index) => (
-                            <button
-                              key={teamId}
-                              type="button"
-                              className={room.round2?.[game.id]?.pictionaryWinner === teamId ? undefined : "secondary"}
-                              data-testid={`pictionary-win-${teamId}`}
-                              disabled={busy || Boolean(room.round2?.[game.id]?.pictionaryRoundGranted)}
-                              onClick={() => void run(() => markPictionaryWinner(code, teamId))}
-                            >
-                              Group {index + 1} guessed first
-                            </button>
-                          ))}
+                    </div>
+                  ))
+                ) : null}
+                {game.scoring === "places" ? (
+                  <>
+                    <p className="muted">Tap a group when they finish. Keep going until every group is done.</p>
+                    <div className="controls">
+                      {teamIdsOf(room).map((teamId, index) => {
+                        const place = room.round2?.[game.id]?.places?.[teamId];
+                        return (
                           <button
+                            key={teamId}
                             type="button"
-                            className={room.round2?.[game.id]?.pictionaryWinner === "none" ? undefined : "secondary"}
-                            data-testid="pictionary-none"
-                            disabled={busy || Boolean(room.round2?.[game.id]?.pictionaryRoundGranted)}
-                            onClick={() => void run(() => markPictionaryWinner(code, "none"))}
+                            className={place ? undefined : "secondary"}
+                            data-testid={`place-${teamId}`}
+                            disabled={busy || Boolean(place) || Boolean(room.round2?.[game.id]?.granted)}
+                            onClick={() => void run(() => markRound2NextPlace(code, teamId))}
                           >
-                            Nobody guessed
+                            {place ? `Group ${index + 1} · ${place} · ${placeNames(place)} names` : `Group ${index + 1} finished`}
                           </button>
-                        </div>
-                        {room.round2?.[game.id]?.pictionaryRoundGranted
-                        && currentPictionaryIndex(room, game) < pictionaryRoundCount(game) - 1 ? (
-                          <button
-                            type="button"
-                            data-testid="next-drawing"
-                            disabled={busy}
-                            onClick={() => void run(() => nextPictionaryRound(code))}
-                          >
-                            Next drawing
-                          </button>
-                        ) : null}
-                      </>
-                    ) : null}
+                        );
+                      })}
+                    </div>
                     <button
                       type="button"
-                      data-testid="grant-round2"
-                      disabled={
-                        busy
-                        || Boolean(room.round2?.[game.id]?.granted)
-                        || Boolean(game.scoring === "pictionary" && room.round2?.[game.id]?.pictionaryRoundGranted)
-                        || !round2WinnersMarked(room, game)
-                      }
-                      onClick={() => void run(() => grantRound2Intel(code))}
+                      className="secondary"
+                      disabled={busy || Boolean(room.round2?.[game.id]?.granted)}
+                      onClick={() => void run(() => clearRound2Places(code))}
                     >
-                      {room.round2?.[game.id]?.granted
-                        || (game.scoring === "pictionary" && room.round2?.[game.id]?.pictionaryRoundGranted)
-                        ? "Intel sent"
-                        : game.scoring === "pictionary"
-                          ? "Send drawing intel"
-                          : "Send winner intel"}
+                      Reset finish order
                     </button>
-                    {!round2GameReady(room, game) ? (
-                      <p className="muted">Send intel before Next.</p>
-                    ) : null}
+                  </>
+                ) : null}
+                {game.scoring === "winners" ? (
+                  <div className="controls">
+                    {teamIdsOf(room).map((teamId, index) => (
+                      <button
+                        key={teamId}
+                        type="button"
+                        className={room.round2?.[game.id]?.winnerTeams?.[teamId] ? undefined : "secondary"}
+                        data-testid={`win-group-${teamId}`}
+                        disabled={busy || Boolean(room.round2?.[game.id]?.granted)}
+                        onClick={() => void run(() => toggleRound2WinnerTeam(code, teamId))}
+                      >
+                        Group {index + 1} wins
+                      </button>
+                    ))}
                   </div>
                 ) : null}
-
-              </>
-            )}
-          </section>
+                {game.scoring === "pictionary" ? (
+                  <>
+                    <p className="muted">
+                      Drawing {currentPictionaryIndex(room, game) + 1} of {pictionaryRoundCount(game)}. Drawers see the object on their phones.
+                    </p>
+                    <ul className="intel-list">
+                      {teamIdsOf(room).map((teamId, index) => {
+                        const uid = room.round2?.[game.id]?.pictionaryDrawers?.[teamId];
+                        const drawer = players.find((player) => player.uid === uid);
+                        return (
+                          <li key={teamId}>
+                            Group {index + 1} drawer: {drawer?.name ?? "Waiting"}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <div className="controls">
+                      {teamIdsOf(room).map((teamId, index) => (
+                        <button
+                          key={teamId}
+                          type="button"
+                          className={room.round2?.[game.id]?.pictionaryWinner === teamId ? undefined : "secondary"}
+                          data-testid={`pictionary-win-${teamId}`}
+                          disabled={busy || Boolean(room.round2?.[game.id]?.pictionaryRoundGranted)}
+                          onClick={() => void run(() => markPictionaryWinner(code, teamId))}
+                        >
+                          Group {index + 1} guessed first
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className={room.round2?.[game.id]?.pictionaryWinner === "none" ? undefined : "secondary"}
+                        data-testid="pictionary-none"
+                        disabled={busy || Boolean(room.round2?.[game.id]?.pictionaryRoundGranted)}
+                        onClick={() => void run(() => markPictionaryWinner(code, "none"))}
+                      >
+                        Nobody guessed
+                      </button>
+                    </div>
+                    {room.round2?.[game.id]?.pictionaryRoundGranted
+                    && currentPictionaryIndex(room, game) < pictionaryRoundCount(game) - 1 ? (
+                      <button
+                        type="button"
+                        data-testid="next-drawing"
+                        disabled={busy}
+                        onClick={() =>
+                          setConfirm({
+                            title: "Move to the next drawing?",
+                            detail: `This starts drawing ${currentPictionaryIndex(room, game) + 2} of ${pictionaryRoundCount(game)}.`,
+                            label: "Next drawing",
+                            run: () => run(() => nextPictionaryRound(code)),
+                          })
+                        }
+                      >
+                        Next drawing
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  data-testid="grant-round2"
+                  disabled={
+                    busy
+                    || Boolean(room.round2?.[game.id]?.granted)
+                    || Boolean(game.scoring === "pictionary" && room.round2?.[game.id]?.pictionaryRoundGranted)
+                    || !round2WinnersMarked(room, game)
+                  }
+                  onClick={() => void run(() => grantRound2Intel(code))}
+                >
+                  {room.round2?.[game.id]?.granted
+                    || (game.scoring === "pictionary" && room.round2?.[game.id]?.pictionaryRoundGranted)
+                    ? "Intel sent"
+                    : game.scoring === "pictionary"
+                      ? "Send drawing intel"
+                      : "Send winner intel"}
+                </button>
+                {!round2GameReady(room, game) ? (
+                  <p className="muted">
+                    {game.scoring === "pictionary" && currentPictionaryIndex(room, game) < pictionaryRoundCount(game) - 1
+                      ? "Send intel to start the next drawing."
+                      : "Send intel to start the next game."}
+                  </p>
+                ) : null}
+              </div>
+            </HostDialog>
+          ) : null}
         </>
       ) : null}
-      <HostPinDialog
-        open={Boolean(pinPrompt)}
-        mode={pinPrompt?.mode ?? "unlock"}
-        title={pinPrompt?.title ?? "Host PIN"}
-        detail={pinPrompt?.detail}
-        busy={pinBusy}
-        error={pinError}
-        onCancel={
-          pinPrompt?.mode === "setup"
-            ? undefined
-            : () => {
-                pendingAction.current = null;
-                setPinPrompt(null);
-                setPinError(null);
-              }
-        }
-        onSubmit={(pins) => void submitPin(pins)}
+      <ConfirmDialog
+        prompt={confirm}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => {
+          const action = confirm?.run;
+          setConfirm(null);
+          if (action) void action();
+        }}
       />
     </main>
   );

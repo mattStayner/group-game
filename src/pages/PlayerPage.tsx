@@ -40,7 +40,7 @@ import {
   respondToAsk,
   resumeIfRegistered,
   resumeRoom,
-  submitDanceMarks,
+  setDanceMark,
   submitHuntGuesses,
   submitVotes,
   type PlayerSession,
@@ -126,15 +126,19 @@ function VoteFlow({
   );
 }
 
+type PickStatus = { label: string; tone: "waiting" | "spy" | "double" };
+
 function DossierPick({
   players,
   selected,
   disabledUid,
+  statusFor,
   onPick,
 }: {
   players: ConnectedPlayer[];
   selected: string[];
   disabledUid?: string;
+  statusFor?: (uid: string) => PickStatus | null;
   onPick: (uid: string) => void;
 }) {
   return (
@@ -142,16 +146,23 @@ function DossierPick({
       {players.map((player) => {
         const disabled = player.uid === disabledUid;
         const active = selected.includes(player.uid);
+        const status = active ? statusFor?.(player.uid) : null;
         return (
           <li key={player.uid}>
             <button
               type="button"
               className={active ? "pick active" : "pick"}
               disabled={disabled}
+              aria-pressed={active}
               onClick={() => onPick(player.uid)}
             >
               <img src={player.photo} alt="" />
               <span title={player.name}>{player.name}</span>
+              {status ? (
+                <small className={`pick-status ${status.tone}`} data-testid={`pick-status-${player.uid}`}>
+                  {status.label}
+                </small>
+              ) : null}
             </button>
           </li>
         );
@@ -481,7 +492,7 @@ export function PlayerPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [huntPicks, setHuntPicks] = useState<string[]>([]);
-  const [dancePicks, setDancePicks] = useState<string[]>([]);
+  const danceQueue = useRef<Promise<void>>(Promise.resolve());
   const [votes, setVotes] = useState<PlayerVotes>({});
   const [voteIndex, setVoteIndex] = useState(0);
   const voteAdvanceTimer = useRef<number | null>(null);
@@ -592,6 +603,16 @@ export function PlayerPage() {
     [players],
   );
   const game = room ? currentRound2Game(room) : null;
+  const dancePicks = Object.keys(me?.danceMarks ?? {});
+
+  function toggleDanceMark(roomCode: string, picked: string) {
+    const marked = !me?.danceMarks?.[picked];
+    if (marked && dancePicks.length >= DANCE_PARTNER_MAX) return;
+    setError(null);
+    danceQueue.current = danceQueue.current
+      .then(() => setDanceMark(roomCode, picked, marked))
+      .catch((err: unknown) => setError(describeError(err)));
+  }
 
   useEffect(() => {
     const dialog = selfieDialogRef.current;
@@ -644,8 +665,11 @@ export function PlayerPage() {
   }, [session, room, uid, phase, me?.danceMarks, secret?.checks]);
 
   useEffect(() => {
-    if (me?.danceMarks) setDancePicks(Object.keys(me.danceMarks));
-  }, [me?.danceMarks]);
+    if (!session || phase !== "round2" || !secret?.pendingIntel) return;
+    void dismissIntel(session.code).catch((err: unknown) => {
+      setError(describeError(err));
+    });
+  }, [session, phase, secret?.pendingIntel]);
 
   useEffect(() => {
     if (me?.huntGuesses) setHuntPicks(Object.keys(me.huntGuesses));
@@ -661,16 +685,21 @@ export function PlayerPage() {
   return (
     <main className="shell player-shell">
       <header className="topbar">
-        <p className="brand"><Matryoshka />{GAME_TITLE}</p>
         {me ? (
           <p className="agent-chip" data-testid="agent-identity" aria-label={`You are ${me.name}`}>
             <img src={me.photo} alt="" />
             <span>{me.name}</span>
           </p>
+        ) : session?.name ? (
+          <p className="role">{session.name}</p>
         ) : (
-          <p className="role">{session?.name || "Agent"}</p>
+          <p className="brand">{GAME_TITLE}</p>
         )}
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
+        <p className="brand player-doll">
+          {me || session?.name ? <span className="sr-only">{GAME_TITLE}</span> : null}
+          <Matryoshka />
+        </p>
       </header>
 
       {error || secretError || (session && roomError) ? (
@@ -809,7 +838,7 @@ export function PlayerPage() {
 
       {session && room && me && phase === "round2" && !room.danceDone ? (
         <section className="panel player-stage" data-testid="player-state">
-          <DollNest dancing />
+          <DollNest dancing still={!room.dancePlaying} />
           <h1 data-testid="player-prompt">Sasha dance</h1>
         </section>
       ) : null}
@@ -828,42 +857,15 @@ export function PlayerPage() {
             players={players}
             selected={dancePicks}
             disabledUid={uid ?? undefined}
-            onPick={(picked) => {
-              setDancePicks((current) => {
-                if (current.includes(picked)) return current.filter((item) => item !== picked);
-                if (current.length >= DANCE_PARTNER_MAX) return current;
-                return [...current, picked];
-              });
+            statusFor={(targetUid) => {
+              const role = uid && danceMatched(room, uid, targetUid) ? secret?.checks?.[targetUid] : undefined;
+              if (!role) return { label: "Waiting", tone: "waiting" };
+              return role === "double"
+                ? { label: "Double agent", tone: "double" }
+                : { label: "Loyal spy", tone: "spy" };
             }}
+            onPick={(picked) => toggleDanceMark(session.code, picked)}
           />
-          <button
-            type="button"
-            data-testid="submit-dance"
-            disabled={busy}
-            onClick={() => void run(() => submitDanceMarks(session.code, dancePicks))}
-          >
-            {me.danceMarks ? "Update dance partners" : "Lock dance partners"}
-          </button>
-          {me.danceMarks && uid ? (
-            <ul className="intel-list">
-              {Object.keys(me.danceMarks).map((targetUid) => {
-                const partner = players.find((player) => player.uid === targetUid);
-                const matched = danceMatched(room, uid, targetUid);
-                const role = secret?.checks?.[targetUid];
-                return (
-                  <li key={targetUid}>
-                    <strong>{partner?.name ?? "That agent"}</strong>
-                    {": "}
-                    {matched && role
-                      ? role === "double"
-                        ? "double agent"
-                        : "loyal spy"
-                      : "waiting for them to mark you"}
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
         </section>
       ) : null}
 
@@ -964,7 +966,7 @@ export function PlayerPage() {
         </section>
       ) : null}
 
-      {session && room && me ? (
+      {session && room && me && phase !== "round2" ? (
         <IntelDialog
           secret={secret}
           players={players}

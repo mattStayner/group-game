@@ -118,6 +118,7 @@ export type Room = {
   round2?: Record<string, Round2Result>;
   timer?: RoomTimer | null;
   danceDone?: boolean;
+  dancePlaying?: boolean;
   huntOpen?: boolean;
   reveal?: RoomReveal;
   results?: RoomResults;

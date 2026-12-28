@@ -146,6 +146,10 @@
           ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",
           ".validate": "newData.val() === true"
         },
+        "dancePlaying": {
+          ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",
+          ".validate": "newData.val() === true"
+        },
         "huntOpen": {
           ".write": "auth != null && root.child('rooms').child($code).child('hostUid').val() === auth.uid && root.child('rooms').child($code).child('createdAt').val() + 86400000 > now",
           ".validate": "newData.val() === true"

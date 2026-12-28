@@ -96,8 +96,19 @@ function poseCycle(elapsed: number): Pose[] {
   }));
 }
 
-/** Dolls lift out of each other one by one, stand in a row, then pack away in reverse. */
-export function DollNest({ dancing = false, className = "" }: { dancing?: boolean; className?: string }) {
+/**
+ * Dolls lift out of each other one by one, stand in a row, then pack away in reverse.
+ * With `dancing` they stay in a row and dance; `still` holds that row in place until the music plays.
+ */
+export function DollNest({
+  dancing = false,
+  still = false,
+  className = "",
+}: {
+  dancing?: boolean;
+  still?: boolean;
+  className?: string;
+}) {
   const nestRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -156,7 +167,7 @@ export function DollNest({ dancing = false, className = "" }: { dancing?: boolea
   }, [dancing]);
 
   return (
-    <div ref={nestRef} className={`doll-nest ${dancing ? "dancing" : ""} ${className}`} aria-hidden="true">
+    <div ref={nestRef} className={`doll-nest ${dancing ? "dancing" : ""} ${still ? "still" : ""} ${className}`} aria-hidden="true">
       {DOLLS.map((doll, index) => (
         <span key={index} className="doll-slot" style={{ "--size": `${doll.size}%`, "--i": index } as CSSProperties}>
           <svg className="doll-rim" viewBox="0 14 200 276" focusable="false">

@@ -1,28 +1,29 @@
 import { useEffect, useRef, useState } from "react";
-import { formatTimer, timerRemainingMs } from "../lib/game";
+import { timerInPlay, timerRemainingMs } from "../lib/game";
 import { playAirHorn, startBombTicks, stopBombTicks, unlockBombAudio } from "../lib/bombAudio";
 import { endGameTimer, pauseGameTimer, resetGameTimer, startGameTimer } from "../lib/rooms";
 import type { RoomTimer } from "../types";
+import { SpyClock } from "./SpyClock";
 
 export function HostBombTimer({
   code,
   timer,
   durationSeconds,
   silent = false,
-  label = "Bomb timer",
 }: {
   code: string;
   timer: RoomTimer | null | undefined;
   durationSeconds: number;
   silent?: boolean;
-  label?: string;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const horned = useRef(false);
   const sawRunning = useRef(false);
-  const remaining = timer ? timerRemainingMs(timer, now) : durationSeconds * 1000;
+  const durationMs = timer?.durationMs || durationSeconds * 1000;
+  const remaining = timer ? timerRemainingMs(timer, now) : durationMs;
   const running = Boolean(timer?.running) && remaining > 0;
   const ended = remaining <= 0 && Boolean(timer?.ended || timer?.running || (timer && timer.remainingMs <= 0));
+  const live = timerInPlay(timer);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 100);
@@ -60,22 +61,28 @@ export function HostBombTimer({
   }
 
   return (
-    <div className={`bomb-timer${ended ? " ended" : remaining <= 10_000 && running ? " urgent" : ""}`} data-testid={silent ? "round-timer" : "bomb-timer"}>
-      <p className="kicker">{ended ? "Time" : label}</p>
-      <p className="bomb-clock" data-testid="bomb-clock">{ended ? "0:00" : formatTimer(remaining)}</p>
+    <div className={`bomb-timer${live ? " live" : ""}`} data-testid={silent ? "round-timer" : "bomb-timer"}>
+      <SpyClock remainingMs={remaining} durationMs={durationMs} running={running} ended={ended} />
       <div className="row">
         {running ? (
           <button type="button" className="secondary" data-testid="timer-pause" onClick={() => void pauseGameTimer(code)}>
             Pause
           </button>
-        ) : (
-          <button type="button" data-testid="timer-start" disabled={ended} onClick={() => void start()}>
-            Start timer
+        ) : ended ? null : (
+          <button type="button" data-testid="timer-start" onClick={() => void start()}>
+            {live ? "Resume" : "Start clock"}
           </button>
         )}
-        <button type="button" className="secondary" data-testid="timer-reset" onClick={() => void resetGameTimer(code)}>
-          Reset
-        </button>
+        {live ? (
+          <button type="button" className="secondary" data-testid="timer-finish" onClick={() => void endGameTimer(code, true)}>
+            Finish early
+          </button>
+        ) : null}
+        {live || ended ? (
+          <button type="button" className="secondary" data-testid="timer-reset" onClick={() => void resetGameTimer(code)}>
+            Reset
+          </button>
+        ) : null}
       </div>
     </div>
   );
