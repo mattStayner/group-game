@@ -300,11 +300,18 @@ try {
       running: false,
     })),
   );
-  await step("host writes a private draw word", () =>
-    assertSucceeds(set(ref(hostDb, `secrets/ABCD/agents/${PLAYER_ONE}/drawWord`), "apple")),
+  await step("host moves to the seventh drawing", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
+      "round2/pictionary/pictionaryIndex": 6,
+      "round2/pictionary/winnerTeams": null,
+      "round2/pictionary/pictionaryRoundGranted": null,
+    })),
   );
-  await step("player cannot read another agent draw word", () =>
-    assertFails(get(ref(otherDb, `secrets/ABCD/agents/${PLAYER_ONE}/drawWord`))),
+  await step("host marks a group that guessed the drawing", () =>
+    assertSucceeds(set(ref(hostDb, "rooms/ABCD/round2/pictionary/winnerTeams/t1"), true)),
+  );
+  await step("player cannot mark their own group as a winner", () =>
+    assertFails(set(ref(playerDb, "rooms/ABCD/round2/pictionary/winnerTeams/t1"), true)),
   );
   await step("host grants loyal intel", () =>
     assertSucceeds(set(ref(hostDb, `secrets/ABCD/agents/${PLAYER_ONE}/loyals/${PLAYER_TWO}`), true)),

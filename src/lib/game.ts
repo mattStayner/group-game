@@ -233,7 +233,7 @@ export function round2WinnersMarked(room: Room, game: Round2Game | null): boolea
     return new Set(places).size === teamIds.length;
   }
   if (game.scoring === "pictionary") {
-    return Boolean(result?.pictionaryWinner);
+    return true; // Nobody may guess a drawing, so there is always a valid result.
   }
   return teamIds.some((teamId) => Boolean(result?.winnerTeams?.[teamId]));
 }
@@ -241,11 +241,6 @@ export function round2WinnersMarked(room: Room, game: Round2Game | null): boolea
 export function round2GameReady(room: Room, game: Round2Game | null): boolean {
   if (!game) return true;
   return Boolean(room.round2?.[game.id]?.granted);
-}
-
-export function pickOne<T>(items: T[]): T | undefined {
-  if (items.length === 0) return undefined;
-  return items[Math.floor(Math.random() * items.length)];
 }
 
 export function knownLoyalIds(secret: AgentSecret | null | undefined): Set<string> {
@@ -328,19 +323,35 @@ function placeForBeat(beat: number): 1 | 2 | 3 | null {
   return null;
 }
 
-export function nextAwardStep(step: number, results: RoomResults | undefined): number | null {
+/** Finds the nearest step in one direction, skipping places nobody won. */
+function seekAwardStep(step: number, results: RoomResults | undefined, direction: 1 | -1): number | null {
   const last = AWARD_SHOWS.length * AWARD_BEATS - 1;
-  let next = Math.max(0, Math.floor(step)) + 1;
-  while (next <= last) {
+  let next = Math.max(0, Math.floor(step)) + direction;
+  while (next >= 0 && next <= last) {
     const { beat, show } = awardShowAt(next);
     const place = placeForBeat(beat);
     if (place === null) return next;
     const podium = podiumPlaces(results?.[show.id]);
     const rows = place === 3 ? podium.third : place === 2 ? podium.second : podium.first;
     if (rows.length > 0) return next;
-    next += 1;
+    next += direction;
   }
   return null;
+}
+
+export function nextAwardStep(step: number, results: RoomResults | undefined): number | null {
+  return seekAwardStep(step, results, 1);
+}
+
+export function previousAwardStep(step: number, results: RoomResults | undefined): number | null {
+  return seekAwardStep(step, results, -1);
+}
+
+/** The next step to play without the host, or null once this category is fully revealed. */
+export function autoAwardStep(step: number, results: RoomResults | undefined): number | null {
+  const next = nextAwardStep(step, results);
+  if (next === null || awardShowAt(next).categoryIndex !== awardShowAt(step).categoryIndex) return null;
+  return next;
 }
 
 export function huntScore(player: ConnectedPlayer, doubles: Record<string, true>): number {
@@ -389,7 +400,6 @@ export function buildResults(
     hunters: scores.hunters,
     dressed: tallyVotes(players, "dressed"),
     actor: tallyVotes(players, "actor"),
-    sidekick: tallyVotes(players, "sidekick"),
     cover: tallyVotes(players, "cover"),
   };
 }

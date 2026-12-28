@@ -59,39 +59,7 @@ export const BOOK_NAMES = [
   "Winter Palace",
 ] as const;
 
-export const PICTIONARY_ROUNDS = 6;
-export const PICTIONARY_WORDS = [
-  "apple",
-  "bicycle",
-  "cat",
-  "house",
-  "tree",
-  "guitar",
-  "umbrella",
-  "pizza",
-  "snowman",
-  "rocket",
-  "camera",
-  "key",
-  "fish",
-  "hat",
-  "car",
-  "star",
-  "flower",
-  "book",
-  "clock",
-  "glasses",
-  "boat",
-  "cake",
-  "dog",
-  "sun",
-  "moon",
-  "bridge",
-  "ladder",
-  "candle",
-  "balloon",
-  "spider",
-] as const;
+export const PICTIONARY_ROUNDS = 7;
 
 export const ROUND2_GAMES: Round2Game[] = [
   {
@@ -110,7 +78,7 @@ export const ROUND2_GAMES: Round2Game[] = [
   {
     id: "pictionary",
     title: "Pictionary with lights",
-    rules: "One player from each group draws the secret object with a spy pen. After 30 seconds, use your lights and guess. The first group to guess wins.",
+    rules: "Each group sends one artist to the head table to draw. Then your group has 30 seconds to agree on 1 best guess. Every group that gets it right wins 1 intel name.",
     scoring: "pictionary",
     timerSeconds: 30,
     pictionaryRounds: PICTIONARY_ROUNDS,
@@ -132,25 +100,31 @@ export const ROUND2_GAMES: Round2Game[] = [
 ];
 
 export const VOTE_CATEGORIES: {
-  id: "dressed" | "actor" | "sidekick" | "cover";
+  id: "dressed" | "actor" | "cover";
   label: string;
   prompt: string;
   emoji: string;
 }[] = [
   { id: "dressed", label: "Best dressed spy", prompt: "Who is the best dressed spy?", emoji: "👔" },
   { id: "actor", label: "Best actor", prompt: "Who is the best actor?", emoji: "🎭" },
-  { id: "sidekick", label: "Best sidekick", prompt: "Who has the best sidekick?", emoji: "👯" },
   { id: "cover", label: "Most likely to blow their cover", prompt: "Who is most likely to blow their cover?", emoji: "💥" },
 ];
 
+export const HUNT_VOTE = {
+  id: "hunt" as const,
+  label: "Double Agent",
+  emoji: "🕵️",
+};
+
+export const VOTE_STEPS = VOTE_CATEGORIES.length + 1;
+
 export const AWARD_SHOWS: {
-  id: "hunters" | "dressed" | "actor" | "sidekick" | "cover";
+  id: "hunters" | "dressed" | "actor" | "cover";
   title: string;
   emoji: string;
 }[] = [
   { id: "dressed", title: "Best dressed spy", emoji: "👔" },
   { id: "actor", title: "Best actor", emoji: "🎭" },
-  { id: "sidekick", title: "Best sidekick", emoji: "👯" },
   { id: "cover", title: "Most likely to blow their cover", emoji: "💥" },
   { id: "hunters", title: "Top double-agent hunters", emoji: "🕵️" },
 ];

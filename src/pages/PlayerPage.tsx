@@ -7,18 +7,22 @@ import {
   DANCE_PARTNER_MAX,
   DANCE_SELECT_PROMPT,
   GAME_TITLE,
+  HUNT_VOTE,
   ROUND2_GAMES,
   VOTE_CATEGORIES,
+  VOTE_STEPS,
 } from "../lib/content";
 import { auth, emulatorMode } from "../lib/firebase";
 import {
   canonicalBookName,
   contacted,
+  currentPictionaryIndex,
   currentRound2Game,
   danceMatched,
   groupNumberFor,
   handshakeTarget,
   huntPickCount,
+  pictionaryRoundCount,
   sameTeam,
   teamIdFor,
   teamMemberIds,
@@ -83,7 +87,7 @@ function VoteFlow({
   return (
     <>
       <p className="muted">
-        {voteIndex + 1} of {VOTE_CATEGORIES.length}
+        {voteIndex + 1} of {VOTE_STEPS}
       </p>
       <div className="vote-progress" aria-hidden="true">
         {VOTE_CATEGORIES.map((item, index) => (
@@ -94,6 +98,7 @@ function VoteFlow({
             {item.emoji}
           </span>
         ))}
+        <span>{HUNT_VOTE.emoji}</span>
       </div>
       <h1 data-testid="player-prompt">
         <span aria-hidden="true">{category.emoji} </span>
@@ -871,51 +876,20 @@ export function PlayerPage() {
 
       {session && room && me && phase === "round3" ? (
         <section className="panel player-stage" data-testid="player-state">
-          <p className="kicker">{room.huntOpen ? "Hunt" : "Round 3"}</p>
-          <h1 data-testid="player-prompt">{room.huntOpen ? room.prompt : (game?.title ?? room.prompt)}</h1>
-          {!room.huntOpen ? (
-            <>
-              <GroupCard room={room} uid={uid} players={players} />
-              {secret?.drawWord ? (
-                <>
-                  <p className="clue-card">Draw this with your spy pen. Do not say the word.</p>
-                  <p className="draw-word" data-testid="draw-word">{secret.drawWord}</p>
-                </>
-              ) : game?.scoring === "pictionary" ? (
-                <p className="muted">Watch your group's drawer. After the timer, use your lights and guess.</p>
-              ) : null}
-              {game ? <p className="clue-card">{game.rules}</p> : <p className="muted">Wait for the host.</p>}
-              {ROUND2_GAMES.length > 0 ? (
-                <p className="muted">
-                  Game {(room.gameIndex ?? 0) + 1} of {ROUND2_GAMES.length}. Look at the TV for the timer.
-                </p>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <p>Pick {huntNeeded === 1 ? "1 suspect" : `${huntNeeded} suspects`}.</p>
-              <DossierPick
-                players={players}
-                selected={huntPicks}
-                disabledUid={uid ?? undefined}
-                onPick={(picked) => {
-                  setHuntPicks((current) => {
-                    if (current.includes(picked)) return current.filter((item) => item !== picked);
-                    if (current.length >= huntNeeded) return current;
-                    return [...current, picked];
-                  });
-                }}
-              />
-              <button
-                type="button"
-                data-testid="lock-guesses"
-                disabled={busy || huntPicks.length !== huntNeeded}
-                onClick={() => void run(() => submitHuntGuesses(session.code, huntPicks, players.length, room.doubleCount))}
-              >
-                {me.huntGuesses ? "Update guesses" : "Lock guesses"}
-              </button>
-            </>
-          )}
+          <p className="kicker">Round 3</p>
+          <h1 data-testid="player-prompt">{game?.title ?? room.prompt}</h1>
+          <GroupCard room={room} uid={uid} players={players} />
+          {game?.scoring === "pictionary" ? (
+            <p className="artist-call" data-testid="artist-number">
+              Artist number {currentPictionaryIndex(room, game) + 1} of {pictionaryRoundCount(game)}
+            </p>
+          ) : null}
+          {game ? <p className="clue-card">{game.rules}</p> : <p className="muted">Wait for the host.</p>}
+          {ROUND2_GAMES.length > 0 ? (
+            <p className="muted">
+              Game {(room.gameIndex ?? 0) + 1} of {ROUND2_GAMES.length}. Look at the TV for the timer.
+            </p>
+          ) : null}
         </section>
       ) : null}
 
@@ -926,7 +900,7 @@ export function PlayerPage() {
         </section>
       ) : null}
 
-      {session && room && me && phase === "vote" ? (
+      {session && room && me && phase === "vote" && !room.huntOpen ? (
         <section className="panel player-stage" data-testid="player-state">
           <p className="kicker">Vote</p>
           <VoteFlow
@@ -955,6 +929,45 @@ export function PlayerPage() {
             }}
             onSubmit={() => void run(() => submitVotes(session.code, votes))}
           />
+        </section>
+      ) : null}
+
+      {session && room && me && phase === "vote" && room.huntOpen ? (
+        <section className="panel player-stage" data-testid="player-state">
+          <p className="kicker">Vote</p>
+          <p className="muted">
+            {VOTE_STEPS} of {VOTE_STEPS}
+          </p>
+          <div className="vote-progress" aria-hidden="true">
+            {VOTE_CATEGORIES.map((item) => (
+              <span key={item.id} className="done">
+                {item.emoji}
+              </span>
+            ))}
+            <span className="current">{HUNT_VOTE.emoji}</span>
+          </div>
+          <h1 data-testid="player-prompt">{room.prompt}</h1>
+          <p>Pick {huntNeeded === 1 ? "1 suspect" : `${huntNeeded} suspects`}.</p>
+          <DossierPick
+            players={players}
+            selected={huntPicks}
+            disabledUid={uid ?? undefined}
+            onPick={(picked) => {
+              setHuntPicks((current) => {
+                if (current.includes(picked)) return current.filter((item) => item !== picked);
+                if (current.length >= huntNeeded) return current;
+                return [...current, picked];
+              });
+            }}
+          />
+          <button
+            type="button"
+            data-testid="lock-guesses"
+            disabled={busy || huntPicks.length !== huntNeeded}
+            onClick={() => void run(() => submitHuntGuesses(session.code, huntPicks, players.length, room.doubleCount))}
+          >
+            {me.huntGuesses ? "Update guesses" : "Lock guesses"}
+          </button>
         </section>
       ) : null}
 

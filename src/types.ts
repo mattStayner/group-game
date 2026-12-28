@@ -10,7 +10,7 @@ export type RoomPhase =
   | "awards"
   | "ended";
 
-export type VoteCategory = "dressed" | "actor" | "sidekick" | "cover";
+export type VoteCategory = "dressed" | "actor" | "cover";
 
 export type AgentRole = "spy" | "double";
 
@@ -61,7 +61,6 @@ export type RoomResults = {
   hunters: ScoreRow[];
   dressed: AwardResult[];
   actor: AwardResult[];
-  sidekick: AwardResult[];
   cover: AwardResult[];
 };
 
@@ -87,10 +86,6 @@ export type Round2Result = {
   places?: Record<string, number>;
   winnerTeams?: Record<string, true>;
   pictionaryIndex?: number;
-  pictionaryDrawers?: Record<string, string>;
-  pictionaryDrawn?: Record<string, true>;
-  pictionaryUsedWords?: Record<string, true>;
-  pictionaryWinner?: string;
   pictionaryRoundGranted?: true;
 };
 
@@ -143,7 +138,6 @@ export type AgentSecret = {
   checks?: Record<string, AgentRole>;
   loyals?: Record<string, true>;
   pendingIntel?: IntelReveal;
-  drawWord?: string;
 };
 
 export type StationSecrets = Record<string, string>;

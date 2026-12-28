@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { ConfirmDialog, HostDialog, HostMenu, useTileFit, type ConfirmPrompt } from "../components/HostChrome";
 import { DanceMusic } from "../components/DanceMusic";
 import { DollNest } from "../components/DollNest";
+import { MissionMusic } from "../components/MissionMusic";
 import { Matryoshka } from "../components/Matryoshka";
 import { PhaseCurtain } from "../components/PhaseCurtain";
 import { HostBombTimer } from "../components/HostBombTimer";
@@ -10,6 +11,7 @@ import { AWARD_SHOWS, GAME_TITLE, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GA
 import { emulatorMode } from "../lib/firebase";
 import {
   accuracyNames,
+  autoAwardStep,
   awardShowAt,
   currentPictionaryIndex,
   currentRound2Game,
@@ -17,6 +19,7 @@ import {
   pictionaryRoundCount,
   placeNames,
   podiumPlaces,
+  previousAwardStep,
   round2GameReady,
   round2ScoringReady,
   round2WinnersMarked,
@@ -34,7 +37,6 @@ import {
   endRoom,
   grantRound2Intel,
   markDanceDone,
-  markPictionaryWinner,
   markRound2Misses,
   markRound2NextPlace,
   nextPhase,
@@ -50,14 +52,22 @@ import type { ConnectedPlayer, Room, RoomResults, Round2Game } from "../types";
 
 const AWARD_STEP_KEY = "party.awardStep";
 
+/** How long the podium holds on a step before revealing the next place. */
+function awardPauseMs(step: number): number {
+  if (step === 0) return 5000; // The awards curtain covers the first 2.4 seconds.
+  const { beat } = awardShowAt(step);
+  if (beat === 0) return 2500;
+  return beat === 2 ? 4000 : 3000;
+}
+
 function phaseLabel(room: Room | null): string {
   const phase = room?.phase ?? "lobby";
   if (phase === "lobby") return "Lobby";
   if (phase === "round1") return "Spy Talk";
   if (phase === "round2") return room?.danceDone ? "Round 2 · Dance partners" : "Round 2 · Sasha dance";
-  if (phase === "round3") return room?.huntOpen ? "Name the double agents" : "Round 3 · Group games";
+  if (phase === "round3") return "Round 3 · Group games";
   if (phase === "reveal") return "Reveal";
-  if (phase === "vote") return "Vote";
+  if (phase === "vote") return room?.huntOpen ? "Name the double agents" : "Vote";
   if (phase === "awards") return "Awards";
   return "Ended";
 }
@@ -66,11 +76,10 @@ function nextStepLabel(room: Room): string {
   if (room.phase === "round1") return "Round 2 · Sasha dance";
   if (room.phase === "round2") return "Round 3 · Group games";
   if (room.phase === "round3") {
-    if (room.huntOpen) return "the double agent reveal";
-    return ROUND2_GAMES[(room.gameIndex ?? 0) + 1]?.title ?? "Name the double agents";
+    return ROUND2_GAMES[(room.gameIndex ?? 0) + 1]?.title ?? "voting";
   }
-  if (room.phase === "reveal") return "voting";
-  if (room.phase === "vote") return "the awards";
+  if (room.phase === "vote") return room.huntOpen ? "the double agent reveal" : "naming the double agents";
+  if (room.phase === "reveal") return "the awards";
   return "the next round";
 }
 
@@ -78,7 +87,7 @@ function scoreButtonLabel(room: Room, game: Round2Game): string {
   if (game.scoring === "accuracy") return "Score the pictures";
   if (game.scoring === "places") return "Mark finish order";
   if (game.scoring === "winners") return "Pick the winning group";
-  return room.round2?.[game.id]?.pictionaryRoundGranted ? "Go to the next drawing" : "Pick who guessed first";
+  return room.round2?.[game.id]?.pictionaryRoundGranted ? "Go to the next artist" : "Pick who guessed right";
 }
 
 function GroupBoard({ room, players }: { room: Room; players: ConnectedPlayer[] }) {
@@ -170,35 +179,41 @@ function PodiumReveal({
   const { beat, show } = awardShowAt(step);
   const rows = results?.[show.id] ?? [];
   const podium = podiumPlaces(rows);
-  const revealed = PODIUM_PLACES.filter((item) => {
-    if (beat < 1) return false;
-    if (item.place === 3) return beat >= 1 && podium.third.length > 0;
-    if (item.place === 2) return beat >= 2 && podium.second.length > 0;
-    return beat >= 3 && podium.first.length > 0;
-  });
   const winnersFor = (place: 1 | 2 | 3) =>
     place === 1 ? podium.first : place === 2 ? podium.second : podium.third;
-  const hasAny = podium.first.length + podium.second.length + podium.third.length > 0;
+  // Beats 1, 2, and 3 reveal third, second, and first place.
+  const isShown = (place: 1 | 2 | 3) => beat >= 4 - place;
+  const places = PODIUM_PLACES.filter((item) => winnersFor(item.place).length > 0);
+  const upNext = places.find((item) => !isShown(item.place));
 
   return (
     <div className="podium-reveal" data-testid="award-reveal">
       <p className="muted">
         Category {AWARD_SHOWS.findIndex((item) => item.id === show.id) + 1} of {AWARD_SHOWS.length}
+        {beat === 0 ? " · Use ← and → to move" : ""}
       </p>
-      {beat === 0 ? (
-        <p className="dance-call">
-          {hasAny ? "Choose Next from the menu to reveal third place, then second, then first." : "No winner for this category."}
-        </p>
-      ) : null}
-      <div className="podium-row">
-        {revealed.map((item) => (
-          <section key={item.place} className={item.place === 1 ? "podium-place first" : "podium-place"}>
-            <p className="place-label">
-              <span aria-hidden="true">{item.emoji}</span> {item.label}
-            </p>
-            <WinnerList rows={winnersFor(item.place)} max={item.place === 1 ? 180 : 120} />
-          </section>
-        ))}
+      {places.length === 0 ? <p className="dance-call">No winner for this category.</p> : null}
+      <div key={show.id} className="podium-row" aria-live="polite">
+        {places.map((item) => {
+          const shown = isShown(item.place);
+          const state = shown ? " shown" : item === upNext ? " up-next" : "";
+          return (
+            <section
+              key={item.place}
+              className={`podium-place place-${item.place}${state}`}
+              data-testid={`podium-${item.place}`}
+              data-shown={shown}
+            >
+              <div className="podium-winners">
+                {shown ? <WinnerList rows={winnersFor(item.place)} max={item.place === 1 ? 220 : 150} /> : null}
+              </div>
+              <p className="podium-block">
+                <span className="podium-medal" aria-hidden="true">{item.emoji}</span>
+                <span className="place-label">{item.label}</span>
+              </p>
+            </section>
+          );
+        })}
       </div>
     </div>
   );
@@ -232,6 +247,7 @@ export function HostPage() {
   const [copied, setCopied] = useState(false);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [awardStep, setAwardStep] = useState(0);
+  const [awardAutoPlay, setAwardAutoPlay] = useState(true);
   const [musicPlaying, setMusicPlaying] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [panel, setPanel] = useState<"players" | "scoring" | null>(null);
@@ -285,9 +301,10 @@ export function HostPage() {
   const liveCount = connectedPlayers(room).length;
   const phase = room?.phase ?? "lobby";
   const game = room ? currentRound2Game(room) : null;
-  const scoringOpen = phase === "round3" && Boolean(room && game && !room.huntOpen);
+  const scoringOpen = phase === "round3" && Boolean(room && game);
   const scoringReady = scoringOpen && Boolean(room && round2ScoringReady(room, game));
   const clockLive = scoringOpen && timerInPlay(room?.timer);
+  const clockCounting = Boolean(room?.timer?.running) && (phase === "round1" || (phase === "round3" && Boolean(game?.timerSeconds)));
   const danceOpen = phase === "round2" && !room?.danceDone;
 
   // Phones cannot hear the TV's audio element, so the room tells their dolls when to dance.
@@ -298,16 +315,46 @@ export function HostPage() {
     });
   }, [code, danceOpen, musicPlaying]);
 
+  const loadedPhase = room?.phase;
   useEffect(() => {
-    if (!code) return;
-    if (phase === "awards") {
+    // Wait for the room, or a refresh during the awards would clear the saved step.
+    if (!code || !loadedPhase) return;
+    setAwardAutoPlay(true);
+    if (loadedPhase === "awards") {
       const stored = Number(sessionStorage.getItem(awardStepKey(code)) ?? "0");
       setAwardStep(Number.isFinite(stored) && stored >= 0 ? stored : 0);
       return;
     }
     setAwardStep(0);
     sessionStorage.removeItem(awardStepKey(code));
-  }, [code, phase]);
+  }, [code, loadedPhase]);
+
+  const hostBusy = menuOpen || panel !== null || confirm !== null;
+  const autoStep = phase === "awards" && awardAutoPlay && !hostBusy ? autoAwardStep(awardStep, room?.results) : null;
+
+  useEffect(() => {
+    if (!code || autoStep === null) return undefined;
+    const timer = window.setTimeout(() => {
+      setAwardStep(autoStep);
+      sessionStorage.setItem(awardStepKey(code), String(autoStep));
+    }, awardPauseMs(awardStep));
+    return () => window.clearTimeout(timer);
+  }, [code, awardStep, autoStep]);
+
+  // No dependency list: the handler always needs the latest step and results.
+  useEffect(() => {
+    if (phase !== "awards" || hostBusy) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      if (event.key === "ArrowRight") goNext();
+      else if (event.key === "ArrowLeft") goBackAward();
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   const doubles = useMemo(() => {
     if (!room?.reveal?.doubles) return [];
     return players.filter((player) => room.reveal?.doubles[player.uid]);
@@ -354,32 +401,28 @@ export function HostPage() {
     }
   }
 
+  function goToAward(step: number, autoPlay: boolean) {
+    if (!code) return;
+    setAwardAutoPlay(autoPlay);
+    setAwardStep(step);
+    sessionStorage.setItem(awardStepKey(code), String(step));
+  }
+
+  function goBackAward() {
+    const previous = previousAwardStep(awardStep, room?.results);
+    // Hold after going back so the podium doesn't replay over the host.
+    if (previous !== null) goToAward(previous, false);
+  }
+
   function goNext() {
     if (!room || !code) return;
     if (phase === "awards") {
       const next = nextAwardStep(awardStep, room.results);
-      if (next === null) {
-        confirmEnd();
-        return;
-      }
-      const advance = () => {
-        setAwardStep(next);
-        sessionStorage.setItem(awardStepKey(code), String(next));
-      };
-      const upcoming = awardShowAt(next);
-      if (upcoming.categoryIndex === awardShowAt(awardStep).categoryIndex) {
-        advance();
-        return;
-      }
-      setConfirm({
-        title: "Move to the next award?",
-        detail: `This leaves ${awardShowAt(awardStep).show.title} and starts ${upcoming.show.title}.`,
-        label: "Next award",
-        run: advance,
-      });
+      if (next === null) confirmEnd();
+      else goToAward(next, true);
       return;
     }
-    if (phase === "round3" && !room.huntOpen && game && !round2GameReady(room, game)) {
+    if (phase === "round3" && game && !round2GameReady(room, game)) {
       setError(scoringReady ? "Mark the winners and send intel to start the next game." : "Finish the clock, then mark the winners.");
       return;
     }
@@ -398,6 +441,7 @@ export function HostPage() {
         <p className="brand"><Matryoshka />{GAME_TITLE}</p>
         <p className="role">Host TV</p>
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
+        {code ? <MissionMusic playing={Boolean(room) && (phase === "lobby" || clockCounting)} /> : null}
         {code ? (
           <HostMenu open={menuOpen} onOpenChange={setMenuOpen}>
             {phase !== "lobby" ? (
@@ -446,6 +490,11 @@ export function HostPage() {
             ) : phase !== "lobby" && phase !== "ended" ? (
               <button type="button" role="menuitem" className="primary" data-testid="next" disabled={busy} onClick={goNext}>
                 Next
+              </button>
+            ) : null}
+            {phase === "awards" ? (
+              <button type="button" role="menuitem" data-testid="back" disabled={busy || awardStep === 0} onClick={goBackAward}>
+                Back
               </button>
             ) : null}
             {phase === "ended" ? (
@@ -596,10 +645,19 @@ export function HostPage() {
               </>
             ) : null}
 
-            {phase === "round3" && !room?.huntOpen && game ? (
+            {phase === "round3" && game ? (
               <div className={clockLive ? "tv-game-head live" : "tv-game-head"}>
                 <div className="clue-card">
-                  <p>{game.rules}</p>
+                  {game.scoring === "pictionary" ? (
+                    <p className="artist-call" data-testid="artist-call">
+                      {clockLive
+                        ? "Agree on 1 best guess"
+                        : room?.timer?.ended
+                          ? "What is your group's guess?"
+                          : `Send up artist number ${currentPictionaryIndex(room!, game) + 1}`}
+                    </p>
+                  ) : null}
+                  {game.scoring === "pictionary" && clockLive ? null : <p>{game.rules}</p>}
                   <p className="muted">
                     Game {(room?.gameIndex ?? 0) + 1} of {ROUND2_GAMES.length}
                     {game.scoring === "pictionary"
@@ -636,11 +694,11 @@ export function HostPage() {
               </button>
             ) : null}
 
-            {phase === "round3" && room?.teams && !room.huntOpen && !clockLive ? (
+            {phase === "round3" && room?.teams && !clockLive ? (
               <GroupBoard room={room} players={players} />
             ) : null}
 
-            {(phase === "round3" && room?.huntOpen) || phase === "vote" || phase === "ended" ? (
+            {phase === "vote" || phase === "ended" ? (
               <div className="tv-art">
                 <DollNest />
               </div>
@@ -761,41 +819,25 @@ export function HostPage() {
                 {game.scoring === "pictionary" ? (
                   <>
                     <p className="muted">
-                      Drawing {currentPictionaryIndex(room, game) + 1} of {pictionaryRoundCount(game)}. Drawers see the object on their phones.
+                      Drawing {currentPictionaryIndex(room, game) + 1} of {pictionaryRoundCount(game)}. Tap every group that guessed right. Each one gets 1 intel name.
                     </p>
-                    <ul className="intel-list">
+                    <div className="controls">
                       {teamIdsOf(room).map((teamId, index) => {
-                        const uid = room.round2?.[game.id]?.pictionaryDrawers?.[teamId];
-                        const drawer = players.find((player) => player.uid === uid);
+                        const won = Boolean(room.round2?.[game.id]?.winnerTeams?.[teamId]);
                         return (
-                          <li key={teamId}>
-                            Group {index + 1} drawer: {drawer?.name ?? "Waiting"}
-                          </li>
+                          <button
+                            key={teamId}
+                            type="button"
+                            className={won ? undefined : "secondary"}
+                            aria-pressed={won}
+                            data-testid={`pictionary-win-${teamId}`}
+                            disabled={busy || Boolean(room.round2?.[game.id]?.pictionaryRoundGranted)}
+                            onClick={() => void run(() => toggleRound2WinnerTeam(code, teamId))}
+                          >
+                            Group {index + 1}{won ? " ✓" : ""}
+                          </button>
                         );
                       })}
-                    </ul>
-                    <div className="controls">
-                      {teamIdsOf(room).map((teamId, index) => (
-                        <button
-                          key={teamId}
-                          type="button"
-                          className={room.round2?.[game.id]?.pictionaryWinner === teamId ? undefined : "secondary"}
-                          data-testid={`pictionary-win-${teamId}`}
-                          disabled={busy || Boolean(room.round2?.[game.id]?.pictionaryRoundGranted)}
-                          onClick={() => void run(() => markPictionaryWinner(code, teamId))}
-                        >
-                          Group {index + 1} guessed first
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        className={room.round2?.[game.id]?.pictionaryWinner === "none" ? undefined : "secondary"}
-                        data-testid="pictionary-none"
-                        disabled={busy || Boolean(room.round2?.[game.id]?.pictionaryRoundGranted)}
-                        onClick={() => void run(() => markPictionaryWinner(code, "none"))}
-                      >
-                        Nobody guessed
-                      </button>
                     </div>
                     {room.round2?.[game.id]?.pictionaryRoundGranted
                     && currentPictionaryIndex(room, game) < pictionaryRoundCount(game) - 1 ? (
@@ -805,14 +847,14 @@ export function HostPage() {
                         disabled={busy}
                         onClick={() =>
                           setConfirm({
-                            title: "Move to the next drawing?",
+                            title: "Move to the next artist?",
                             detail: `This starts drawing ${currentPictionaryIndex(room, game) + 2} of ${pictionaryRoundCount(game)}.`,
-                            label: "Next drawing",
+                            label: "Next artist",
                             run: () => run(() => nextPictionaryRound(code)),
                           })
                         }
                       >
-                        Next drawing
+                        Next artist
                       </button>
                     ) : null}
                   </>
@@ -832,13 +874,13 @@ export function HostPage() {
                     || (game.scoring === "pictionary" && room.round2?.[game.id]?.pictionaryRoundGranted)
                     ? "Intel sent"
                     : game.scoring === "pictionary"
-                      ? "Send drawing intel"
+                      ? Object.keys(room.round2?.[game.id]?.winnerTeams ?? {}).length > 0 ? "Send 1 intel name" : "Nobody got it right"
                       : "Send winner intel"}
                 </button>
                 {!round2GameReady(room, game) ? (
                   <p className="muted">
                     {game.scoring === "pictionary" && currentPictionaryIndex(room, game) < pictionaryRoundCount(game) - 1
-                      ? "Send intel to start the next drawing."
+                      ? "This also moves to the next artist."
                       : "Send intel to start the next game."}
                   </p>
                 ) : null}

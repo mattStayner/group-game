@@ -17,7 +17,6 @@ import {
   PHASE_PROMPTS,
   PHOTO_MAX_CHARS,
   PLAYER_MAX,
-  PICTIONARY_WORDS,
   ROUND1_TIMER_SECONDS,
   ROUND2_GAMES,
   THANK_YOU_MESSAGE,
@@ -44,7 +43,6 @@ import {
   pairKey,
   pickHandshakeQuestion,
   pickLoyalNames,
-  pickOne,
   placeNames,
   pictionaryRoundCount,
   round2GameReady,
@@ -63,8 +61,8 @@ import type {
   PlayerRecord,
   PlayerVotes,
   Room,
-  RoomPhase,
   RoomResults,
+  Round2Game,
   VoteCategory,
 } from "../types";
 
@@ -286,7 +284,6 @@ function normalizeResults(results: Room["results"]): RoomResults | undefined {
     hunters: listFromFirebase(raw.hunters),
     dressed: listFromFirebase(raw.dressed),
     actor: listFromFirebase(raw.actor),
-    sidekick: listFromFirebase(raw.sidekick),
     cover: listFromFirebase(raw.cover),
   };
 }
@@ -461,15 +458,6 @@ export function clearPlayerSession(): void {
   clearStore(PLAYER_KEY);
 }
 
-async function setPhase(code: string, phase: RoomPhase, round: number, status: Room["status"] = "live") {
-  return update(ref(database(), `rooms/${code}`), {
-    status,
-    phase,
-    round,
-    prompt: PHASE_PROMPTS[phase] ?? phase,
-  });
-}
-
 async function readSecret(code: string, uid: string): Promise<AgentSecret | null> {
   const snap = await get(ref(database(), `secrets/${code}/agents/${uid}`));
   return snap.exists() ? (snap.val() as AgentSecret) : null;
@@ -521,7 +509,6 @@ export async function startRound(code: string) {
     updates[`secrets/${code}/agents/${player.uid}/checks`] = null;
     updates[`secrets/${code}/agents/${player.uid}/loyals`] = null;
     updates[`secrets/${code}/agents/${player.uid}/pendingIntel`] = null;
-    updates[`secrets/${code}/agents/${player.uid}/drawWord`] = null;
   }
   await update(ref(database()), updates);
 }
@@ -544,7 +531,9 @@ async function grantLoyalIntel(code: string, recipientUids: string[], count: num
     const secret = await readSecret(code, uid);
     const names = pickLoyalNames(uid, count, players, roles, secret);
     if (names.length === 0) continue;
-    const granted: Record<string, true> = {};
+    // Keep names from an unread reveal, so quick back-to-back wins don't hide any.
+    const unread = secret?.pendingIntel;
+    const granted: Record<string, true> = unread?.kind === "loyal" ? { ...unread.names } : {};
     for (const nameUid of names) {
       updates[`secrets/${code}/agents/${uid}/loyals/${nameUid}`] = true;
       granted[nameUid] = true;
@@ -565,48 +554,16 @@ function requirePhaseTimer(room: Room): number {
   return seconds;
 }
 
-async function clearDrawWords(code: string, room: Room) {
-  const updates: Record<string, unknown> = {};
-  for (const player of registeredPlayers(room)) {
-    updates[`secrets/${code}/agents/${player.uid}/drawWord`] = null;
-  }
-  if (Object.keys(updates).length > 0) await update(ref(database()), updates);
+async function startDrawing(code: string, game: Round2Game, roundIndex: number) {
+  await update(ref(database(), `rooms/${code}`), {
+    [`round2/${game.id}/pictionaryIndex`]: roundIndex,
+    [`round2/${game.id}/winnerTeams`]: null,
+    [`round2/${game.id}/pictionaryRoundGranted`]: null,
+    timer: timerWrite(idleTimer(game.timerSeconds ?? 30)),
+  });
 }
 
-async function dealPictionary(code: string, room: Room, gameId: string, roundIndex: number) {
-  const result = room.round2?.[gameId] ?? {};
-  const used = { ...(result.pictionaryUsedWords ?? {}) };
-  const unusedWords = PICTIONARY_WORDS.filter((word) => !used[word]);
-  const word = pickOne(unusedWords.length > 0 ? unusedWords : [...PICTIONARY_WORDS]);
-  if (!word) throw new Error("No pictionary words are available.");
-  used[word] = true;
-  const drawn = { ...(result.pictionaryDrawn ?? {}) };
-  const drawers: Record<string, string> = {};
-  const updates: Record<string, unknown> = {
-    [`rooms/${code}/round2/${gameId}/pictionaryIndex`]: roundIndex,
-    [`rooms/${code}/round2/${gameId}/pictionaryUsedWords`]: used,
-    [`rooms/${code}/round2/${gameId}/pictionaryWinner`]: null,
-    [`rooms/${code}/round2/${gameId}/pictionaryRoundGranted`]: null,
-    [`rooms/${code}/timer`]: timerWrite(idleTimer(30)),
-  };
-  for (const player of registeredPlayers(room)) {
-    updates[`secrets/${code}/agents/${player.uid}/drawWord`] = null;
-  }
-  for (const teamId of teamIdsOf(room)) {
-    const members = teamMemberIds(room.teams, teamId);
-    const fresh = members.filter((uid) => !drawn[uid]);
-    const drawer = pickOne(fresh.length > 0 ? fresh : members);
-    if (!drawer) continue;
-    drawers[teamId] = drawer;
-    drawn[drawer] = true;
-    updates[`secrets/${code}/agents/${drawer}/drawWord`] = word;
-  }
-  updates[`rooms/${code}/round2/${gameId}/pictionaryDrawers`] = drawers;
-  updates[`rooms/${code}/round2/${gameId}/pictionaryDrawn`] = drawn;
-  await update(ref(database()), updates);
-}
-
-async function prepareGame(code: string, room: Room, gameIndex: number) {
+async function prepareGame(code: string, gameIndex: number) {
   const game = ROUND2_GAMES[gameIndex];
   if (!game) throw new Error("That game is missing.");
   const updates: Record<string, unknown> = {
@@ -620,12 +577,7 @@ async function prepareGame(code: string, room: Room, gameIndex: number) {
     [`rooms/${code}/huntOpen`]: null,
   };
   await update(ref(database()), updates);
-  if (game.scoring === "pictionary") {
-    const fresh = await readRoom(code);
-    await dealPictionary(code, fresh, game.id, 0);
-  } else {
-    await clearDrawWords(code, room);
-  }
+  if (game.scoring === "pictionary") await startDrawing(code, game, 0);
 }
 
 export async function markRound2Misses(code: string, teamId: string, misses: number) {
@@ -665,23 +617,12 @@ export async function toggleRound2WinnerTeam(code: string, teamId: string) {
   const room = await readRoom(code);
   requireOpenGames(room);
   const game = currentRound2Game(room);
-  if (!game || game.scoring !== "winners") throw new Error("This game needs winning groups.");
+  if (!game || (game.scoring !== "winners" && game.scoring !== "pictionary")) throw new Error("This game needs winning groups.");
   if (!room.teams?.[teamId]) throw new Error("Unknown group.");
-  if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
-  const current = room.round2?.[game.id]?.winnerTeams?.[teamId];
+  const result = room.round2?.[game.id];
+  if (result?.granted || result?.pictionaryRoundGranted) throw new Error("Intel is already out.");
+  const current = result?.winnerTeams?.[teamId];
   await set(ref(database(), `rooms/${code}/round2/${game.id}/winnerTeams/${teamId}`), current ? null : true);
-}
-
-export async function markPictionaryWinner(code: string, winner: string) {
-  const room = await readRoom(code);
-  requireOpenGames(room);
-  const game = currentRound2Game(room);
-  if (!game || game.scoring !== "pictionary") throw new Error("This is not pictionary.");
-  if (winner !== "none" && !room.teams?.[winner]) throw new Error("Unknown group.");
-  if (room.round2?.[game.id]?.granted || room.round2?.[game.id]?.pictionaryRoundGranted) {
-    throw new Error("Intel for this drawing is already out.");
-  }
-  await set(ref(database(), `rooms/${code}/round2/${game.id}/pictionaryWinner`), winner);
 }
 
 async function sendRound2Intel(code: string) {
@@ -719,10 +660,8 @@ async function sendRound2Intel(code: string) {
     return;
   }
   if (result?.pictionaryRoundGranted) return;
-  const winner = result?.pictionaryWinner;
-  if (!winner) throw new Error("Mark who guessed first, or nobody.");
-  if (winner !== "none") {
-    await grantLoyalIntel(code, teamMemberIds(room.teams, winner), 2);
+  for (const teamId of teamIds) {
+    if (result?.winnerTeams?.[teamId]) await grantLoyalIntel(code, teamMemberIds(room.teams, teamId), 1);
   }
   const roundIndex = currentPictionaryIndex(room, game);
   const lastRound = roundIndex >= pictionaryRoundCount(game) - 1;
@@ -730,9 +669,6 @@ async function sendRound2Intel(code: string) {
     [`rooms/${code}/round2/${game.id}/pictionaryRoundGranted`]: true,
   };
   if (lastRound) updates[`rooms/${code}/round2/${game.id}/granted`] = true;
-  for (const player of registeredPlayers(room)) {
-    updates[`secrets/${code}/agents/${player.uid}/drawWord`] = null;
-  }
   await update(ref(database()), updates);
 }
 
@@ -763,7 +699,7 @@ export async function nextPictionaryRound(code: string) {
   if (!result?.pictionaryRoundGranted) throw new Error("Send names for this drawing first.");
   const nextIndex = currentPictionaryIndex(room, game) + 1;
   if (nextIndex >= pictionaryRoundCount(game)) throw new Error("Pictionary is finished.");
-  await dealPictionary(code, room, game.id, nextIndex);
+  await startDrawing(code, game, nextIndex);
 }
 
 export async function startGameTimer(code: string) {
@@ -830,25 +766,33 @@ export async function nextPhase(code: string, room: Room) {
   }
   if (phase === "round2") {
     if (!room.danceDone) throw new Error("Tap Dance done when the song ends.");
-    await prepareGame(code, room, 0);
+    await prepareGame(code, 0);
     return;
   }
   if (phase === "round3") {
+    const game = currentRound2Game(room);
+    if (game && !round2GameReady(room, game)) {
+      throw new Error("Mark the winners and send intel to start the next game.");
+    }
+    const nextIndex = (room.gameIndex ?? 0) + 1;
+    if (game && nextIndex < ROUND2_GAMES.length) {
+      await prepareGame(code, nextIndex);
+      return;
+    }
+    return update(ref(database(), `rooms/${code}`), {
+      status: "live",
+      phase: "vote",
+      round: 3,
+      prompt: PHASE_PROMPTS.vote,
+      huntOpen: null,
+      timer: null,
+    });
+  }
+  if (phase === "vote") {
     if (!room.huntOpen) {
-      const game = currentRound2Game(room);
-      if (game && !round2GameReady(room, game)) {
-        throw new Error("Mark the winners and send intel to start the next game.");
-      }
-      const nextIndex = (room.gameIndex ?? 0) + 1;
-      if (game && nextIndex < ROUND2_GAMES.length) {
-        await prepareGame(code, room, nextIndex);
-        return;
-      }
-      await clearDrawWords(code, room);
       return update(ref(database(), `rooms/${code}`), {
         huntOpen: true,
         prompt: huntNamePrompt(room.doubleCount),
-        timer: null,
       });
     }
     const doubles = await loadDoubles(code, players);
@@ -863,8 +807,7 @@ export async function nextPhase(code: string, room: Room) {
       },
     });
   }
-  if (phase === "reveal") return setPhase(code, "vote", 3);
-  if (phase === "vote") {
+  if (phase === "reveal") {
     const doubles = room.reveal?.doubles ?? (await loadDoubles(code, players));
     const results = buildResults(players, doubles);
     return update(ref(database(), `rooms/${code}`), {
@@ -1111,7 +1054,7 @@ export async function submitHuntGuesses(code: string, targetUids: string[], play
   const user = await ensureUser();
   if (unique.includes(user.uid)) throw new Error("You cannot pick yourself.");
   const room = await readRoom(code);
-  if (room.phase !== "round3" || !room.huntOpen) throw new Error("Wait until the hunt opens.");
+  if (room.phase !== "vote" || !room.huntOpen) throw new Error("Wait until the hunt opens.");
   const guesses: Record<string, true> = {};
   for (const uid of unique) guesses[uid] = true;
   await set(ref(database(), `rooms/${code}/players/${user.uid}/huntGuesses`), guesses);
@@ -1119,7 +1062,9 @@ export async function submitHuntGuesses(code: string, targetUids: string[], play
 
 export async function submitVotes(code: string, votes: PlayerVotes) {
   const user = await ensureUser();
-  const categories: VoteCategory[] = ["dressed", "actor", "sidekick", "cover"];
+  const room = await readRoom(code);
+  if (room.phase !== "vote" || room.huntOpen) throw new Error("Wait until voting opens.");
+  const categories: VoteCategory[] = ["dressed", "actor", "cover"];
   const cleaned: PlayerVotes = {};
   for (const category of categories) {
     const pick = votes[category];
