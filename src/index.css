@@ -1124,20 +1124,6 @@ input {
 
 .tv-game-head.live .bomb-timer { flex: 1 1 0; }
 
-.dice-controls {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-}
-
-.dice-controls button {
-  min-height: 60px;
-  min-width: 140px;
-  padding: 0 28px;
-  font-size: 1.3rem;
-}
-
 .score-call {
   align-self: center;
   min-height: 60px;

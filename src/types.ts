@@ -72,7 +72,7 @@ export type RoomReveal = {
   doubles: Record<string, true>;
 };
 
-export type Round2Scoring = "accuracy" | "places" | "pictionary" | "winners";
+export type Round2Scoring = "accuracy" | "count" | "places" | "pictionary" | "winners";
 
 export type Round2Game = {
   id: string;
@@ -81,11 +81,13 @@ export type Round2Game = {
   scoring: Round2Scoring;
   timerSeconds?: number;
   pictionaryRounds?: number;
+  countMax?: number;
 };
 
 export type Round2Result = {
   granted?: true;
   misses?: Record<string, number>;
+  counts?: Record<string, number>;
   places?: Record<string, number>;
   winnerTeams?: Record<string, true>;
   pictionaryIndex?: number;

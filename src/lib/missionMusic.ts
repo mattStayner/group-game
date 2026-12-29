@@ -23,6 +23,7 @@ const PICTIONARY_TRACKS: MissionTrack[] = [
 ];
 
 const GAME_TRACKS: Record<string, MissionTrack> = {
+  dice: MISSION_TRACKS.tooLittle,
   tower: MISSION_TRACKS.pink,
   candy: MISSION_TRACKS.long,
   pictures: MISSION_TRACKS.pink,
@@ -51,7 +52,6 @@ export function missionTracks(
   if (phase === "lobby") return LOBBY_TRACKS;
   if (phase === "briefing" || phase === "names") return [MISSION_TRACKS.original];
   if (phase === "round1") return [MISSION_TRACKS.secret];
-  if (phase === "round3" && game?.id === "dice") return [MISSION_TRACKS.long];
   if (phase !== "round3" || !game?.timerSeconds) return [];
   if (game.id === "pictionary") {
     if (!room) return [PICTIONARY_TRACKS[0]];

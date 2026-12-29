@@ -403,13 +403,31 @@ try {
       status: "live",
       phase: "round3",
       round: 3,
-      prompt: "Dice roll relay",
+      prompt: "Dice roll",
       gameIndex: 0,
     });
     await seen;
   });
   await step("host marks picture misses", () =>
     assertSucceeds(update(ref(hostDb, "rooms/ABCD/round2/pictures"), { misses: { t1: 1 } })),
+  );
+  await step("host marks candy cane counts", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD/round2/candy"), { counts: { t1: 0, t2: 5 } })),
+  );
+  await step("host cannot mark more than 5 candy canes", () =>
+    assertFails(set(ref(hostDb, "rooms/ABCD/round2/candy/counts/t1"), 6)),
+  );
+  await step("player cannot mark candy cane counts", () =>
+    assertFails(set(ref(playerDb, "rooms/ABCD/round2/candy/counts/t1"), 3)),
+  );
+  await step("host marks dice counts", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD/round2/dice"), { counts: { t1: 0, t2: 7 } })),
+  );
+  await step("host cannot mark more than 7 dice matches", () =>
+    assertFails(set(ref(hostDb, "rooms/ABCD/round2/dice/counts/t1"), 8)),
+  );
+  await step("player cannot mark dice counts", () =>
+    assertFails(set(ref(playerDb, "rooms/ABCD/round2/dice/counts/t1"), 3)),
   );
   await step("host starts a bomb timer", () =>
     assertSucceeds(set(ref(hostDb, "rooms/ABCD/timer"), {

@@ -8,17 +8,18 @@ import { Matryoshka } from "../components/Matryoshka";
 import { PhaseCurtain } from "../components/PhaseCurtain";
 import { HostBombTimer } from "../components/HostBombTimer";
 import { PhotoSlideshow } from "../components/PhotoSlideshow";
-import { AWARD_SHOWS, GAME_TITLE, PHASE_PROMPTS, PICTURE_SLIDES, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GAMES, THANK_YOU_MESSAGE, VOTE_CATEGORIES, missionBriefing, round1HostBrief, round2HostDanceBrief, round2SelectBrief } from "../lib/content";
+import { AWARD_SHOWS, CANDY_MAX, GAME_TITLE, PHASE_PROMPTS, PICTURE_SLIDES, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GAMES, THANK_YOU_MESSAGE, VOTE_CATEGORIES, missionBriefing, round1HostBrief, round2HostDanceBrief, round2SelectBrief } from "../lib/content";
 import { emulatorMode } from "../lib/firebase";
 import { stopCountdownBoom } from "../lib/bombAudio";
 import { missionTracks } from "../lib/missionMusic";
 import {
   accuracyNames,
+  countMaxFor,
+  countNames,
   autoAwardStep,
   awardShowAt,
   currentPictionaryIndex,
   currentRound2Game,
-  diceRollRunning,
   nextAwardStep,
   pictionaryRoundCount,
   placeNames,
@@ -44,17 +45,16 @@ import {
   endRoom,
   grantRound2Intel,
   markDanceDone,
+  markRound2Count,
   markRound2Misses,
   markRound2NextPlace,
   nextPhase,
   nextPictionaryRound,
   registeredPlayers,
   removeLobbyPlayer,
-  endDiceRoll,
   resetDance,
   resetGameTimer,
   setDancePlaying,
-  startDiceRoll,
   setPlayerPhoto,
   startRound,
   toggleRound2WinnerTeam,
@@ -101,6 +101,7 @@ function nextStepLabel(room: Room): string {
 
 function scoreButtonLabel(room: Room, game: Round2Game): string {
   if (game.scoring === "accuracy") return "Score the pictures";
+  if (game.scoring === "count") return game.id === "dice" ? "Record the dice" : "Record the cups";
   if (game.scoring === "places") return "Mark finish order";
   if (game.scoring === "winners") return "Pick the winning group";
   return room.round2?.[game.id]?.pictionaryRoundGranted ? "Go to the next artist" : "Pick who guessed right";
@@ -409,12 +410,11 @@ export function HostPage() {
   const clockLive = scoringOpen && timerInPlay(room?.timer);
   const clockCounting = Boolean(room?.timer?.running) && (phase === "round1" || (phase === "round3" && Boolean(game?.timerSeconds)));
   const clockRemaining = room?.timer ? timerRemainingMs(room.timer, clockNow) : 0;
-  const diceLive = diceRollRunning(room, game);
   const pictureReveal = phase === "round3" && game?.id === "pictures" && scoringReady;
   const danceOpen = phase === "round2" && !room?.danceDone;
   const themes = missionTracks(phase, room, game);
   const themeSrcs = themes.map((track) => track.src);
-  const themePlaying = Boolean(room) && themes.length > 0 && (phase === "lobby" || phase === "briefing" || phase === "names" || (clockCounting && clockRemaining > 0) || diceLive);
+  const themePlaying = Boolean(room) && themes.length > 0 && (phase === "lobby" || phase === "briefing" || phase === "names" || (clockCounting && clockRemaining > 0));
 
   useEffect(() => {
     if (!clockCounting) return undefined;
@@ -554,9 +554,7 @@ export function HostPage() {
       setError(
         scoringReady
           ? "Mark the winners and send intel to start the next game."
-          : game.id === "dice"
-            ? "Tap End when the dice roll is done, then mark finish order."
-            : "Finish the clock, then mark the winners.",
+          : "Finish the clock, then mark the winners.",
       );
       return;
     }
@@ -883,29 +881,6 @@ export function HostPage() {
                 {game.timerSeconds && code ? (
                   <HostBombTimer code={code} timer={room?.timer} durationSeconds={game.timerSeconds} />
                 ) : null}
-                {game.id === "dice" && code ? (
-                  <div className="dice-controls">
-                    {diceLive ? (
-                      <button
-                        type="button"
-                        data-testid="dice-end"
-                        disabled={busy}
-                        onClick={() => void run(() => endDiceRoll(code))}
-                      >
-                        End
-                      </button>
-                    ) : room?.round2?.dice?.granted ? null : (
-                      <button
-                        type="button"
-                        data-testid="dice-start"
-                        disabled={busy}
-                        onClick={() => void run(() => startDiceRoll(code))}
-                      >
-                        Start
-                      </button>
-                    )}
-                  </div>
-                ) : null}
               </div>
             ) : null}
 
@@ -1075,6 +1050,39 @@ export function HostPage() {
                     </div>
                   ))
                 ) : null}
+                {game.scoring === "count" ? (
+                  <>
+                    <p className="muted">
+                      {game.id === "dice"
+                        ? `Count how many people got 5 matching dice. Each one is 1 intel name, up to ${countMaxFor(game)}.`
+                        : `Count the candy canes in each cup. Each one is 1 intel name, up to ${CANDY_MAX}.`}
+                    </p>
+                    {teamIdsOf(room).map((teamId, index) => (
+                      <div key={teamId} className="winner-pick">
+                        <p>
+                          Group {index + 1}
+                          {typeof room.round2?.[game.id]?.counts?.[teamId] === "number"
+                            ? ` · ${countNames(room.round2[game.id].counts![teamId], countMaxFor(game))} names`
+                            : ""}
+                        </p>
+                        <div className="controls">
+                          {Array.from({ length: countMaxFor(game) + 1 }, (_, count) => (
+                            <button
+                              key={count}
+                              type="button"
+                              className={room.round2?.[game.id]?.counts?.[teamId] === count ? undefined : "secondary"}
+                              data-testid={`count-${teamId}-${count}`}
+                              disabled={busy || Boolean(room.round2?.[game.id]?.granted)}
+                              onClick={() => void run(() => markRound2Count(code, teamId, count))}
+                            >
+                              {count}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                ) : null}
                 {game.scoring === "places" ? (
                   <>
                     <p className="muted">Tap a group when they finish. Keep going until every group is done.</p>
@@ -1180,7 +1188,9 @@ export function HostPage() {
                     ? "Intel sent"
                     : game.scoring === "pictionary"
                       ? Object.keys(room.round2?.[game.id]?.winnerTeams ?? {}).length > 0 ? "Send 1 intel name" : "Nobody got it right"
-                      : "Send winner intel"}
+                      : game.scoring === "count" || game.scoring === "accuracy"
+                        ? "Send intel"
+                        : "Send winner intel"}
                 </button>
                 {!round2GameReady(room, game) ? (
                   <p className="muted">

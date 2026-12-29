@@ -11,6 +11,7 @@ import {
   huntCountLine,
   huntNamePrompt,
   ROUND2_GAMES,
+  TALK_MAX,
   VOTE_CATEGORIES,
   VOTE_STEPS,
 } from "../lib/content";
@@ -24,6 +25,8 @@ import {
   handshakeTarget,
   huntPickCount,
   pictionaryRoundCount,
+  talkCapped,
+  talkCount,
   teamIdFor,
   teamMemberIds,
   votePickCount,
@@ -387,6 +390,8 @@ function RoundOne({
   const partnerConfirmed = Boolean(partnerUid && conversation?.answered?.[partnerUid]);
   const showIncoming = incoming?.status === "pending" && !holdIncoming;
   const clockRunning = Boolean(room.timer?.running);
+  const talked = talkCount(room, uid);
+  const capped = talkCapped(room, uid);
   const [confirmLeave, setConfirmLeave] = useState(false);
 
   useEffect(() => {
@@ -415,6 +420,12 @@ function RoundOne({
       {talking ? null : (
         <>
           <h1 data-testid="player-prompt">Pick a spy to talk to.</h1>
+          <p className="muted" data-testid="talk-cap">
+            Max of {TALK_MAX}. You have talked to {talked}.
+          </p>
+          {capped ? (
+            <p className="muted" data-testid="talk-capped">You already talked to {TALK_MAX} spies.</p>
+          ) : null}
           {clockRunning ? null : (
             <p className="muted" data-testid="clock-wait">Wait for the clock.</p>
           )}
@@ -434,6 +445,7 @@ function RoundOne({
               .map((player) => {
                 const alreadyAsked = Boolean(asked[player.uid] || contacted(room, uid, player.uid));
                 const targetBusy = Boolean(handshakeTarget(room, player.uid) || room.active?.[player.uid]);
+                const targetCapped = talkCapped(room, player.uid);
                 const role = alreadyAsked ? checks[player.uid] : undefined;
                 return (
                   <li key={player.uid} className="mission">
@@ -452,11 +464,13 @@ function RoundOne({
                             </small>
                           ) : null}
                         </>
+                      ) : targetCapped ? (
+                        <p className="muted">Max of {TALK_MAX}</p>
                       ) : (
                         <button
                           type="button"
                           data-testid={`ask-${player.uid}`}
-                          disabled={busy || locked || targetBusy || !clockRunning}
+                          disabled={busy || locked || targetBusy || capped || !clockRunning}
                           onClick={() => void onAsk(player.uid)}
                         >
                           ASK
@@ -478,8 +492,11 @@ function RoundOne({
       >
         <AskPortrait player={incomingFrom} />
         <h2 id="incoming-ask-title">{incomingFrom?.name ?? "An agent"} wants to talk with you.</h2>
+        {capped ? (
+          <p className="muted">You already talked to {TALK_MAX} spies.</p>
+        ) : null}
         <div className="dialog-actions">
-          <button type="button" data-testid="accept-ask" disabled={busy} onClick={() => void onRespond(true)}>
+          <button type="button" data-testid="accept-ask" disabled={busy || capped} onClick={() => void onRespond(true)}>
             Accept
           </button>
           <button

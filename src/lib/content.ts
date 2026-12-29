@@ -61,6 +61,10 @@ export const BOOK_NAMES = [
 ] as const;
 
 export const PICTIONARY_ROUNDS = 7;
+export const CANDY_MAX = 5;
+export const DICE_MAX = 7;
+export const TOWER_INTEL = 3;
+export const TALK_MAX = 6;
 
 /** Chronological Matt photos for the picture-order reveal. */
 export const PICTURE_SLIDES = [
@@ -87,9 +91,11 @@ export const PICTURE_SLIDES = [
 export const ROUND2_GAMES: Round2Game[] = [
   {
     id: "dice",
-    title: "Dice roll relay",
-    rules: "Each player rolls 5 dice until they all match, then passes to the next player. First group done wins.",
-    scoring: "places",
+    title: "Dice roll",
+    rules: "Each group has 30 seconds. Roll 5 dice. The host counts how many people got all 5 dice with the same number, up to 7. That is how many intel names your group gets.",
+    scoring: "count",
+    timerSeconds: 30,
+    countMax: DICE_MAX,
   },
   {
     id: "pictionary",
@@ -102,16 +108,17 @@ export const ROUND2_GAMES: Round2Game[] = [
   {
     id: "tower",
     title: "Tallest tower",
-    rules: "Build a tower of cups on someone's back. You have 2 minutes. The tallest tower wins.",
+    rules: "Build a tower of cups on someone's back. You have 2 minutes. The tallest tower wins. The winning group, or 2 groups that tie, each get 3 intel names.",
     scoring: "winners",
     timerSeconds: 120,
   },
   {
     id: "candy",
     title: "Candycane drop",
-    rules: "Two players drop a candycane into a bottle. You have 2 minutes. The most drops wins.",
-    scoring: "winners",
+    rules: "Each group has 2 minutes to get as many candy canes in the cup as they can, up to 5. After time is up, the host records how many were in each cup. That is how many intel names your group gets.",
+    scoring: "count",
     timerSeconds: 120,
+    countMax: CANDY_MAX,
   },
   {
     id: "pictures",
@@ -181,7 +188,7 @@ export const PHASE_PROMPTS: Record<string, string> = {
   lobby: "Select a spy name from the table, then register that spy name in the app using this link.",
   briefing: "Mission briefing",
   names: "Cross these unused spy names off your list.",
-  round1: "Pick a spy to talk to.",
+  round1: "Pick a spy to talk to. Max of 6.",
   round2: "Sasha dance",
   round3: "Group games",
   reveal: THANK_YOU_MESSAGE,
@@ -222,7 +229,7 @@ export function huntPrompt(doubleCount: number): string {
 export function round1HostBrief(doubleCount: number): string {
   const agents =
     doubleCount === 1 ? "the double agent" : `one of the ${doubleCount} double agents`;
-  return `Talk to other spies. Both of you answer the same question. After each conversation, you find out whether that person is ${agents}. Mark it in your book.`;
+  return `Talk to other spies. Max of 6. Both of you answer the same question. After each conversation, you find out whether that person is ${agents}. Mark it in your book.`;
 }
 
 export const DANCE_SELECT_PROMPT = "Select the spies you danced with";

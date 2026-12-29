@@ -88,6 +88,11 @@
                 ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 20 && $teamId.matches(/^t[1-6]$/)"
               }
             },
+            "counts": {
+              "$teamId": {
+                ".validate": "newData.isNumber() && newData.val() >= 0 && $teamId.matches(/^t[1-6]$/) && (($gameId === 'candy' && newData.val() <= 5) || ($gameId !== 'candy' && newData.val() <= 7))"
+              }
+            },
             "places": {
               "$teamId": {
                 ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 6 && $teamId.matches(/^t[1-6]$/)"

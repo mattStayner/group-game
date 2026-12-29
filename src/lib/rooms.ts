@@ -20,11 +20,15 @@ import {
   PLAYER_MAX,
   ROUND1_TIMER_SECONDS,
   ROUND2_GAMES,
+  TALK_MAX,
   THANK_YOU_MESSAGE,
+  TOWER_INTEL,
   huntPrompt,
 } from "./content";
 import {
   accuracyNames,
+  countMaxFor,
+  countNames,
   assignRoles,
   assignTeams,
   bothAnswered,
@@ -35,7 +39,6 @@ import {
   currentRound2Game,
   danceMatched,
   doubleCountFor,
-  diceIdleTimer,
   gamesAreOpen,
   handshakeTarget,
   huntPickCount,
@@ -49,6 +52,7 @@ import {
   pictionaryRoundCount,
   round2GameReady,
   round2WinnersMarked,
+  talkCapped,
   teamIdsOf,
   teamMemberIds,
   timerRemainingMs,
@@ -637,9 +641,7 @@ async function prepareGame(code: string, gameIndex: number) {
     [`rooms/${code}/prompt`]: game.title,
     [`rooms/${code}/timer`]: game.timerSeconds
       ? timerWrite(idleTimer(game.timerSeconds))
-      : game.id === "dice"
-        ? timerWrite(diceIdleTimer())
-        : null,
+      : null,
     [`rooms/${code}/danceDone`]: null,
     [`rooms/${code}/huntOpen`]: null,
   };
@@ -656,6 +658,16 @@ export async function markRound2Misses(code: string, teamId: string, misses: num
   if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
   const cleaned = Math.max(0, Math.min(20, Math.floor(misses)));
   await set(ref(database(), `rooms/${code}/round2/${game.id}/misses/${teamId}`), cleaned);
+}
+
+export async function markRound2Count(code: string, teamId: string, count: number) {
+  const room = await readRoom(code);
+  requireOpenGames(room);
+  const game = currentRound2Game(room);
+  if (!game || game.scoring !== "count") throw new Error("This game scores a count.");
+  if (!room.teams?.[teamId]) throw new Error("Unknown group.");
+  if (room.round2?.[game.id]?.granted) throw new Error("Intel for this game is already out.");
+  await set(ref(database(), `rooms/${code}/round2/${game.id}/counts/${teamId}`), countNames(count, countMaxFor(game)));
 }
 
 export async function markRound2NextPlace(code: string, teamId: string) {
@@ -709,6 +721,14 @@ async function sendRound2Intel(code: string) {
     await set(ref(database(), `rooms/${code}/round2/${game.id}/granted`), true);
     return;
   }
+  if (game.scoring === "count") {
+    for (const teamId of teamIds) {
+      const count = countNames(result?.counts?.[teamId] ?? 0, countMaxFor(game));
+      if (count > 0) await grantLoyalIntel(code, teamMemberIds(room.teams, teamId), count);
+    }
+    await set(ref(database(), `rooms/${code}/round2/${game.id}/granted`), true);
+    return;
+  }
   if (game.scoring === "places") {
     for (const teamId of teamIds) {
       const count = placeNames(result?.places?.[teamId] ?? 99);
@@ -721,7 +741,7 @@ async function sendRound2Intel(code: string) {
     const winners = teamIds.filter((teamId) => result?.winnerTeams?.[teamId]);
     if (winners.length === 0) throw new Error("Mark the winning group first.");
     for (const teamId of winners) {
-      await grantLoyalIntel(code, teamMemberIds(room.teams, teamId), 6);
+      await grantLoyalIntel(code, teamMemberIds(room.teams, teamId), TOWER_INTEL);
     }
     await set(ref(database(), `rooms/${code}/round2/${game.id}/granted`), true);
     return;
@@ -767,38 +787,6 @@ export async function nextPictionaryRound(code: string) {
   const nextIndex = currentPictionaryIndex(room, game) + 1;
   if (nextIndex >= pictionaryRoundCount(game)) throw new Error("Pictionary is finished.");
   await startDrawing(code, game, nextIndex);
-}
-
-function requireDiceGame(room: Room) {
-  requireOpenGames(room);
-  const game = currentRound2Game(room);
-  if (game?.id !== "dice") throw new Error("This is not dice roll.");
-  if (room.round2?.dice?.granted) throw new Error("Intel for this game is already out.");
-  return game;
-}
-
-export async function startDiceRoll(code: string) {
-  const room = await readRoom(code);
-  requireDiceGame(room);
-  await set(ref(database(), `rooms/${code}/timer`), {
-    durationMs: 0,
-    remainingMs: 0,
-    running: true,
-    startedAt: Date.now(),
-    ended: false,
-  });
-}
-
-export async function endDiceRoll(code: string) {
-  const room = await readRoom(code);
-  requireDiceGame(room);
-  if (!room.timer?.running) return;
-  await set(ref(database(), `rooms/${code}/timer`), {
-    durationMs: 0,
-    remainingMs: 0,
-    running: false,
-    ended: true,
-  });
 }
 
 export async function startGameTimer(code: string) {
@@ -994,6 +982,8 @@ export async function askAgent(code: string, targetUid: string) {
     throw new Error("You already asked them.");
   }
   if (contacted(room, user.uid, targetUid)) throw new Error("You already checked them.");
+  if (talkCapped(room, user.uid)) throw new Error(`You already talked to ${TALK_MAX} spies.`);
+  if (talkCapped(room, targetUid)) throw new Error(`That agent already talked to ${TALK_MAX} spies.`);
   if (handshakeTarget(room, user.uid) || room.active?.[user.uid]) {
     throw new Error("Finish your current question first.");
   }
@@ -1041,6 +1031,14 @@ export async function respondToAsk(code: string, accept: boolean) {
       [`rooms/${code}/active/${handshake.from}`]: null,
     });
     return;
+  }
+  if (talkCapped(room, user.uid) || talkCapped(room, handshake.from)) {
+    await update(ref(database()), {
+      [`rooms/${code}/handshakes/${user.uid}`]: null,
+      [`rooms/${code}/active/${user.uid}`]: null,
+      [`rooms/${code}/active/${handshake.from}`]: null,
+    });
+    throw new Error(`Spy talk is capped at ${TALK_MAX} people.`);
   }
   await set(ref(database(), `rooms/${code}/handshakes/${user.uid}/status`), "accepted");
 }

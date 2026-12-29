@@ -1,10 +1,12 @@
 import {
   AWARD_SHOWS,
   BOOK_NAMES,
+  CANDY_MAX,
   GROUP_COUNT,
   ICEBREAKERS,
   ROUND1_TIMER_SECONDS,
   ROUND2_GAMES,
+  TALK_MAX,
   VOTE_CATEGORIES,
   VOTE_PICK_MAX,
 } from "./content";
@@ -90,6 +92,23 @@ export function contacted(room: Room, left: string, right: string): boolean {
   return Boolean(room.contacts?.[pairKey(left, right)]);
 }
 
+export function talkCount(room: Room, uid: string): number {
+  const partners = new Set<string>(Object.keys(room.players?.[uid]?.asked ?? {}));
+  for (const pair of Object.keys(room.contacts ?? {})) {
+    const split = pair.indexOf("~");
+    if (split < 0) continue;
+    const left = pair.slice(0, split);
+    const right = pair.slice(split + 1);
+    if (left === uid) partners.add(right);
+    else if (right === uid) partners.add(left);
+  }
+  return partners.size;
+}
+
+export function talkCapped(room: Room, uid: string): boolean {
+  return talkCount(room, uid) >= TALK_MAX;
+}
+
 export function danceMatched(room: Room, left: string, right: string): boolean {
   return Boolean(room.players?.[left]?.danceMarks?.[right] && room.players?.[right]?.danceMarks?.[left]);
 }
@@ -163,6 +182,14 @@ export function accuracyNames(misses: number): number {
   return Math.max(0, 6 - Math.max(0, Math.floor(misses)));
 }
 
+export function countMaxFor(game: Round2Game | null): number {
+  return game?.countMax ?? CANDY_MAX;
+}
+
+export function countNames(count: number, max = CANDY_MAX): number {
+  return Math.max(0, Math.min(max, Math.floor(count)));
+}
+
 export function placeNames(place: number): number {
   return Math.max(0, 7 - Math.max(1, Math.floor(place)));
 }
@@ -189,27 +216,10 @@ export function timerInPlay(timer: Room["timer"]): boolean {
   return timer.running || (timer.remainingMs > 0 && timer.remainingMs < timer.durationMs);
 }
 
-export function diceIdleTimer(): NonNullable<Room["timer"]> {
-  return {
-    durationMs: 0,
-    remainingMs: 0,
-    running: false,
-    startedAt: null,
-    ended: false,
-  };
-}
-
-export function diceRollRunning(room: Room | null | undefined, game: Round2Game | null): boolean {
-  return game?.id === "dice" && Boolean(room?.timer?.running);
-}
-
-/** Scoring stays hidden until the game's clock ends, or until dice roll is ended. */
+/** Scoring stays hidden until the game's clock ends. */
 export function round2ScoringReady(room: Room, game: Round2Game | null): boolean {
   if (!game) return false;
   const result = room.round2?.[game.id];
-  if (game.id === "dice") {
-    return Boolean(room.timer?.ended || result?.granted);
-  }
   if (!game.timerSeconds || room.timer?.ended) return true;
   return Boolean(result?.granted || result?.pictionaryRoundGranted);
 }
@@ -254,6 +264,9 @@ export function round2WinnersMarked(room: Room, game: Round2Game | null): boolea
   if (teamIds.length === 0) return false;
   if (game.scoring === "accuracy") {
     return teamIds.every((teamId) => typeof result?.misses?.[teamId] === "number");
+  }
+  if (game.scoring === "count") {
+    return teamIds.every((teamId) => typeof result?.counts?.[teamId] === "number");
   }
   if (game.scoring === "places") {
     const places = teamIds.map((teamId) => result?.places?.[teamId]);
