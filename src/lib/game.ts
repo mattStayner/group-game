@@ -403,14 +403,12 @@ export function scorePlayers(
   players: ConnectedPlayer[],
   doubles: Record<string, true>,
 ): { hunters: ScoreRow[] } {
-  const hunters = players
-    .filter((player) => !doubles[player.uid])
-    .map((player) => ({
-      uid: player.uid,
-      name: player.name,
-      photo: player.photo,
-      score: huntScore(player, doubles),
-    }));
+  const hunters = players.map((player) => ({
+    uid: player.uid,
+    name: player.name,
+    photo: player.photo,
+    score: huntScore(player, doubles),
+  }));
   return { hunters: rankedPositive(hunters) };
 }
 

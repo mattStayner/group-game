@@ -597,9 +597,15 @@ async function grantLoyalIntel(code: string, recipientUids: string[], count: num
     if (!roles[uid]) continue;
     const secret = await readSecret(code, uid);
     const names = pickLoyalNames(uid, count, players, roles, secret);
-    if (names.length === 0) continue;
     // Keep names from an unread reveal, so quick back-to-back wins don't hide any.
     const unread = secret?.pendingIntel;
+    if (names.length === 0) {
+      // Already know every loyal agent. Still tell them, unless an unread reveal is waiting.
+      if (unread) continue;
+      const pending: IntelReveal = { kind: "loyal" };
+      updates[`secrets/${code}/agents/${uid}/pendingIntel`] = pending;
+      continue;
+    }
     const granted: Record<string, true> = unread?.kind === "loyal" ? { ...unread.names } : {};
     for (const nameUid of names) {
       updates[`secrets/${code}/agents/${uid}/loyals/${nameUid}`] = true;

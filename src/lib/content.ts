@@ -92,9 +92,9 @@ export const ROUND2_GAMES: Round2Game[] = [
   {
     id: "dice",
     title: "Dice roll",
-    rules: "Each group has 30 seconds. Roll 5 dice. The host counts how many people got all 5 dice with the same number, up to 7. That is how many intel names your group gets.",
+    rules: "Each group has 1 minute. Roll 5 dice. The host counts how many people got all 5 dice with the same number, up to 7. That is how many intel names your group gets.",
     scoring: "count",
-    timerSeconds: 30,
+    timerSeconds: 60,
     countMax: DICE_MAX,
   },
   {

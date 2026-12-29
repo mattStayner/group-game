@@ -286,6 +286,7 @@ function IntelDialog({
   const pending = secret?.pendingIntel;
   const names = (pending?.names ? Object.keys(pending.names) : pending?.target ? [pending.target] : [])
     .filter((targetUid) => targetUid !== uid);
+  const allLoyalKnown = pending?.kind === "loyal" && names.length === 0;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -305,7 +306,11 @@ function IntelDialog({
       onCancel={(event) => event.preventDefault()}
     >
       <h2 id="intel-title">{pending?.kind === "loyal" ? "Loyal agent intel" : "File updated"}</h2>
-      {pending?.kind === "loyal" ? (
+      {allLoyalKnown ? (
+        <p className="done-card" data-testid="intel-complete">
+          You already have all the information you need to figure out who the double agents are.
+        </p>
+      ) : pending?.kind === "loyal" ? (
         <>
           <p className="done-card">Mark these loyal agents in your book:</p>
           <ul className="intel-names">
@@ -331,7 +336,9 @@ function IntelDialog({
           })}
         </ul>
       )}
-      <p className="muted">Write it in your book with the spy pen, then continue.</p>
+      {allLoyalKnown ? null : (
+        <p className="muted">Write it in your book with the spy pen, then continue.</p>
+      )}
       <div className="dialog-actions">
         <button type="button" data-testid="dismiss-intel" disabled={busy} onClick={() => void onDismiss()}>
           Continue
