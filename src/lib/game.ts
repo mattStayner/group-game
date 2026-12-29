@@ -6,6 +6,7 @@ import {
   ROUND1_TIMER_SECONDS,
   ROUND2_GAMES,
   VOTE_CATEGORIES,
+  VOTE_PICK_MAX,
 } from "./content";
 import type {
   AgentRole,
@@ -400,12 +401,18 @@ export function scorePlayers(
   return { hunters: rankedPositive(hunters) };
 }
 
+export function votePickCount(playerCount: number): number {
+  return Math.min(VOTE_PICK_MAX, Math.max(0, playerCount - 1));
+}
+
 function tallyVotes(players: ConnectedPlayer[], category: VoteCategory): AwardResult[] {
   const counts = new Map<string, number>();
   for (const player of players) {
-    const pick = player.votes[category];
-    if (!pick || pick === player.uid) continue;
-    counts.set(pick, (counts.get(pick) ?? 0) + 1);
+    const picks = [...new Set(player.votes[category] ?? [])];
+    for (const pick of picks) {
+      if (!pick || pick === player.uid) continue;
+      counts.set(pick, (counts.get(pick) ?? 0) + 1);
+    }
   }
   return players
     .map((player) => ({

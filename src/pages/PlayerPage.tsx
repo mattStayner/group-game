@@ -14,7 +14,6 @@ import {
   VOTE_CATEGORIES,
   VOTE_STEPS,
 } from "../lib/content";
-import { auth, emulatorMode } from "../lib/firebase";
 import {
   bothAnswered,
   canonicalBookName,
@@ -27,7 +26,9 @@ import {
   pictionaryRoundCount,
   teamIdFor,
   teamMemberIds,
+  votePickCount,
 } from "../lib/game";
+import { auth, emulatorMode } from "../lib/firebase";
 import { compressSelfie } from "../lib/photo";
 import {
   askAgent,
@@ -83,8 +84,10 @@ function VoteFlow({
 }) {
   const category = VOTE_CATEGORIES[Math.min(voteIndex, VOTE_CATEGORIES.length - 1)];
   const lastCategory = voteIndex >= VOTE_CATEGORIES.length - 1;
-  const allVoted = VOTE_CATEGORIES.every((item) => Boolean(votes[item.id as VoteCategory]));
-  const picked = votes[category.id];
+  const needed = votePickCount(players.length);
+  const picks = votes[category.id] ?? [];
+  const categoryDone = picks.length === needed;
+  const allVoted = VOTE_CATEGORIES.every((item) => (votes[item.id as VoteCategory] ?? []).length === needed);
 
   return (
     <>
@@ -95,7 +98,7 @@ function VoteFlow({
         {VOTE_CATEGORIES.map((item, index) => (
           <span
             key={item.id}
-            className={index === voteIndex ? "current" : votes[item.id] ? "done" : undefined}
+            className={index === voteIndex ? "current" : (votes[item.id] ?? []).length === needed ? "done" : undefined}
           >
             {item.emoji}
           </span>
@@ -104,12 +107,15 @@ function VoteFlow({
       </div>
       <h1 data-testid="player-prompt">
         <span aria-hidden="true">{category.emoji} </span>
-        {category.prompt}
+        {needed === 3 ? category.prompt : needed === 1 ? `Pick 1 ${category.label.toLowerCase()}` : `Pick your top ${needed} for ${category.label.toLowerCase()}`}
       </h1>
+      <p className="muted" data-testid="vote-pick-count">
+        {picks.length} of {needed} marked. You cannot vote for yourself.
+      </p>
       <div className="vote-block">
         <DossierPick
           players={players}
-          selected={picked ? [picked] : []}
+          selected={picks}
           disabledUid={uid ?? undefined}
           onPick={(next) => onPick(category.id, next)}
         />
@@ -119,7 +125,7 @@ function VoteFlow({
           Previous
         </button>
       ) : null}
-      {!lastCategory && picked ? (
+      {!lastCategory && categoryDone ? (
         <button type="button" className="secondary" onClick={onForward}>
           Next
         </button>
@@ -1038,13 +1044,19 @@ export function PlayerPage() {
             voteIndex={voteIndex}
             busy={busy}
             onPick={(category, picked) => {
-              setVotes((current) => ({ ...current, [category]: picked }));
-              if (voteIndex >= VOTE_CATEGORIES.length - 1) return;
+              const needed = votePickCount(players.length);
+              const existing = votes[category] ?? [];
+              let next = existing;
+              if (existing.includes(picked)) next = existing.filter((id) => id !== picked);
+              else if (existing.length < needed) next = [...existing, picked];
+              setVotes((current) => ({ ...current, [category]: next }));
               if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);
-              const from = voteIndex;
-              voteAdvanceTimer.current = window.setTimeout(() => {
-                setVoteIndex((current) => (current === from ? Math.min(current + 1, VOTE_CATEGORIES.length - 1) : current));
-              }, 420);
+              if (next.length === needed && voteIndex < VOTE_CATEGORIES.length - 1) {
+                const from = voteIndex;
+                voteAdvanceTimer.current = window.setTimeout(() => {
+                  setVoteIndex((index) => (index === from ? Math.min(index + 1, VOTE_CATEGORIES.length - 1) : index));
+                }, 420);
+              }
             }}
             onBack={() => {
               if (voteAdvanceTimer.current) window.clearTimeout(voteAdvanceTimer.current);

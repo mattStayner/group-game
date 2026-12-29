@@ -124,7 +124,7 @@ function MissionBriefing({ doubleCount }: { doubleCount: number }) {
           </section>
           <section>
             <h2>Awards</h2>
-            <p>Stay in character all night. Everyone votes on:</p>
+            <p>Stay in character all night. Everyone picks their top 3 for each award. The podium goes to whoever gets the most votes:</p>
             <ul className="briefing-awards">
               {VOTE_CATEGORIES.map((category) => (
                 <li key={category.id}>

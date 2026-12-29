@@ -8,6 +8,7 @@ export const THANK_YOU_MESSAGE =
 export const PLAYER_MAX = 44;
 export const GROUP_COUNT = 6;
 export const DANCE_PARTNER_MAX = 6;
+export const VOTE_PICK_MAX = 3;
 export const ROUND1_TIMER_SECONDS = 300;
 export const NAME_MAX = 24;
 export const PHOTO_MAX_CHARS = 50000;
@@ -127,9 +128,9 @@ export const VOTE_CATEGORIES: {
   prompt: string;
   emoji: string;
 }[] = [
-  { id: "dressed", label: "Best dressed spy", prompt: "Who is the best dressed spy?", emoji: "👔" },
-  { id: "actor", label: "Best actor", prompt: "Who is the best actor?", emoji: "🎭" },
-  { id: "cover", label: "Most talented spy", prompt: "Who is the most talented spy?", emoji: "😎" },
+  { id: "dressed", label: "Best dressed spy", prompt: "Pick your top 3 best dressed spies", emoji: "👔" },
+  { id: "actor", label: "Best actor", prompt: "Pick your top 3 best actors", emoji: "🎭" },
+  { id: "cover", label: "Most talented spy", prompt: "Pick your top 3 most talented spies", emoji: "😎" },
 ];
 
 export const HUNT_VOTE = {
@@ -184,7 +185,7 @@ export const PHASE_PROMPTS: Record<string, string> = {
   round2: "Sasha dance",
   round3: "Group games",
   reveal: THANK_YOU_MESSAGE,
-  vote: "Vote on your phone. You cannot vote for yourself",
+  vote: "Pick your top 3 in each category. You cannot vote for yourself",
   awards: "Awards time",
   ended: "That's the game",
 };

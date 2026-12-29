@@ -195,14 +195,24 @@
               }
             },
             "votes": {
+              ".validate": "newData.hasChildren(['dressed', 'actor', 'cover'])",
               "dressed": {
-                ".validate": "newData.isString() && newData.val() !== $uid && newData.val().length > 0 && newData.val().length <= 128"
+                ".validate": "newData.hasChild('0') && (!newData.hasChild('2') || newData.hasChild('1'))",
+                "$index": {
+                  ".validate": "$index.matches(/^[0-2]$/) && newData.isString() && newData.val() !== $uid && newData.val().length > 0 && newData.val().length <= 128"
+                }
               },
               "actor": {
-                ".validate": "newData.isString() && newData.val() !== $uid && newData.val().length > 0 && newData.val().length <= 128"
+                ".validate": "newData.hasChild('0') && (!newData.hasChild('2') || newData.hasChild('1'))",
+                "$index": {
+                  ".validate": "$index.matches(/^[0-2]$/) && newData.isString() && newData.val() !== $uid && newData.val().length > 0 && newData.val().length <= 128"
+                }
               },
               "cover": {
-                ".validate": "newData.isString() && newData.val() !== $uid && newData.val().length > 0 && newData.val().length <= 128"
+                ".validate": "newData.hasChild('0') && (!newData.hasChild('2') || newData.hasChild('1'))",
+                "$index": {
+                  ".validate": "$index.matches(/^[0-2]$/) && newData.isString() && newData.val() !== $uid && newData.val().length > 0 && newData.val().length <= 128"
+                }
               },
               "$other": {
                 ".validate": false

@@ -16,7 +16,7 @@ export type VoteCategory = "dressed" | "actor" | "cover";
 
 export type AgentRole = "spy" | "double";
 
-export type PlayerVotes = Partial<Record<VoteCategory, string>>;
+export type PlayerVotes = Partial<Record<VoteCategory, string[]>>;
 
 export type HandshakeStatus = "pending" | "accepted";
 

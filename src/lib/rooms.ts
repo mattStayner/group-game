@@ -52,6 +52,7 @@ import {
   teamIdsOf,
   teamMemberIds,
   timerRemainingMs,
+  votePickCount,
 } from "./game";
 import { placeholderSelfie } from "./photo";
 import { auth, authPersistenceReady, configError, db } from "./firebase";
@@ -287,6 +288,21 @@ function listFromFirebase<T>(value: unknown): T[] {
     .filter((item): item is T => Boolean(item));
 }
 
+function votePicksFromFirebase(value: unknown): string[] {
+  if (typeof value === "string") return value ? [value] : [];
+  return listFromFirebase<unknown>(value).filter((item): item is string => typeof item === "string" && item.length > 0);
+}
+
+function normalizeVotes(votes: PlayerVotes | undefined): PlayerVotes {
+  if (!votes) return {};
+  const next: PlayerVotes = {};
+  for (const category of ["dressed", "actor", "cover"] as const) {
+    const picks = votePicksFromFirebase(votes[category]);
+    if (picks.length > 0) next[category] = picks;
+  }
+  return next;
+}
+
 function normalizeResults(results: Room["results"]): RoomResults | undefined {
   if (!results) return undefined;
   const raw = results as unknown as Record<string, unknown>;
@@ -347,7 +363,7 @@ function mapPlayers(room: Room | null, connectedOnly: boolean): ConnectedPlayer[
       asked: player.asked ?? {},
       danceMarks: player.danceMarks ?? {},
       huntGuesses: player.huntGuesses ?? {},
-      votes: player.votes ?? {},
+      votes: normalizeVotes(player.votes),
     }))
     .sort((a, b) => a.joinedAt - b.joinedAt || a.name.localeCompare(b.name));
 }
@@ -1227,12 +1243,18 @@ export async function submitVotes(code: string, votes: PlayerVotes) {
   const room = await readRoom(code);
   if (room.phase !== "vote") throw new Error("Wait until voting opens.");
   const categories: VoteCategory[] = ["dressed", "actor", "cover"];
+  const needed = votePickCount(registeredPlayers(room).length);
   const cleaned: PlayerVotes = {};
   for (const category of categories) {
-    const pick = votes[category];
-    if (!pick) throw new Error("Vote in every category.");
-    if (pick === user.uid) throw new Error("You cannot vote for yourself.");
-    cleaned[category] = pick;
+    const picks = [...new Set(votes[category] ?? [])];
+    if (picks.length !== needed) {
+      throw new Error(needed === 1 ? "Pick 1 spy in every category." : `Pick ${needed} spies in every category.`);
+    }
+    for (const pick of picks) {
+      if (pick === user.uid) throw new Error("You cannot vote for yourself.");
+      if (!room.players?.[pick]) throw new Error("Pick players in this room.");
+    }
+    cleaned[category] = picks;
   }
   await set(ref(database(), `rooms/${code}/players/${user.uid}/votes`), cleaned);
 }

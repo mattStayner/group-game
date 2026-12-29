@@ -465,6 +465,42 @@ try {
     const snap = await get(ref(playerDb, "rooms/ABCD/reveal"));
     if (snap.exists()) throw new Error("reveal leaked during round 3");
   });
+  await step("host opens voting", () =>
+    assertSucceeds(update(ref(hostDb, "rooms/ABCD"), {
+      status: "live",
+      phase: "vote",
+      round: 3,
+      prompt: "Pick your top 3 in each category. You cannot vote for yourself",
+    })),
+  );
+  await step("player cannot vote with a single pick", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/votes`), {
+      dressed: PLAYER_TWO,
+      actor: PLAYER_TWO,
+      cover: PLAYER_TWO,
+    })),
+  );
+  await step("player cannot vote for themselves", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/votes`), {
+      dressed: [PLAYER_ONE, PLAYER_TWO, "player-three"],
+      actor: [PLAYER_TWO, "player-three", "player-four"],
+      cover: [PLAYER_TWO, "player-three", "player-four"],
+    })),
+  );
+  await step("player cannot pick more than 3 spies", () =>
+    assertFails(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/votes`), {
+      dressed: [PLAYER_TWO, "player-three", "player-four", "player-five"],
+      actor: [PLAYER_TWO, "player-three", "player-four"],
+      cover: [PLAYER_TWO, "player-three", "player-four"],
+    })),
+  );
+  await step("player submits top 3 votes", () =>
+    assertSucceeds(set(ref(playerDb, `rooms/ABCD/players/${PLAYER_ONE}/votes`), {
+      dressed: [PLAYER_TWO, "player-three", "player-four"],
+      actor: [PLAYER_TWO, "player-three", "player-four"],
+      cover: [PLAYER_TWO, "player-three", "player-four"],
+    })),
+  );
 
   await step("player listener receives the end state", async () => {
     const seen = waitForValue(playerDb, "rooms/ABCD/phase", "ended");
