@@ -1,13 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 
-export function MissionMusic({ playing, src }: { playing: boolean; src: string }) {
+export function MissionMusic({ playing, srcs }: { playing: boolean; srcs: readonly string[] }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [blocked, setBlocked] = useState(false);
+  const [index, setIndex] = useState(0);
+  const playlistKey = srcs.join("|");
+  const playlist = srcs.length > 1;
+  const src = srcs[index] ?? srcs[0] ?? "";
+
+  useEffect(() => {
+    setIndex(0);
+  }, [playlistKey]);
 
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio) return undefined;
-    audio.loop = true;
+    if (!audio || !src) return undefined;
+    audio.loop = !playlist;
     if (audio.getAttribute("src") !== src) {
       audio.src = src;
     }
@@ -29,19 +37,23 @@ export function MissionMusic({ playing, src }: { playing: boolean; src: string }
       });
     };
 
-    const restart = () => {
+    const onEnded = () => {
       if (!playing || cancelled) return;
+      if (playlist) {
+        setIndex((current) => (current + 1) % srcs.length);
+        return;
+      }
       audio.currentTime = 0;
       start();
     };
-    audio.addEventListener("ended", restart);
+    audio.addEventListener("ended", onEnded);
 
     start();
     return () => {
       cancelled = true;
-      audio.removeEventListener("ended", restart);
+      audio.removeEventListener("ended", onEnded);
     };
-  }, [playing, src]);
+  }, [playing, src, playlist, srcs.length]);
 
   useEffect(() => {
     if (!playing || !blocked) return undefined;
@@ -65,12 +77,14 @@ export function MissionMusic({ playing, src }: { playing: boolean; src: string }
     };
   }, []);
 
+  if (!src) return null;
+
   return (
     <>
       <audio
         ref={audioRef}
         src={src}
-        loop
+        loop={!playlist}
         preload="auto"
         data-testid="mission-audio"
       />

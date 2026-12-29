@@ -11,7 +11,7 @@ import { PhotoSlideshow } from "../components/PhotoSlideshow";
 import { AWARD_SHOWS, GAME_TITLE, PHASE_PROMPTS, PICTURE_SLIDES, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GAMES, THANK_YOU_MESSAGE, VOTE_CATEGORIES, missionBriefing, round1HostBrief, round2HostDanceBrief, round2SelectBrief } from "../lib/content";
 import { emulatorMode } from "../lib/firebase";
 import { stopCountdownBoom } from "../lib/bombAudio";
-import { missionTrack } from "../lib/missionMusic";
+import { missionTracks } from "../lib/missionMusic";
 import {
   accuracyNames,
   autoAwardStep,
@@ -412,8 +412,9 @@ export function HostPage() {
   const diceLive = diceRollRunning(room, game);
   const pictureReveal = phase === "round3" && game?.id === "pictures" && scoringReady;
   const danceOpen = phase === "round2" && !room?.danceDone;
-  const theme = missionTrack(phase, room, game);
-  const themePlaying = Boolean(room) && Boolean(theme) && (phase === "lobby" || phase === "briefing" || phase === "names" || (clockCounting && clockRemaining > 0) || diceLive);
+  const themes = missionTracks(phase, room, game);
+  const themeSrcs = themes.map((track) => track.src);
+  const themePlaying = Boolean(room) && themes.length > 0 && (phase === "lobby" || phase === "briefing" || phase === "names" || (clockCounting && clockRemaining > 0) || diceLive);
 
   useEffect(() => {
     if (!clockCounting) return undefined;
@@ -574,7 +575,7 @@ export function HostPage() {
         <p className="brand"><Matryoshka />{GAME_TITLE}</p>
         <p className="role">Host TV</p>
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
-        {code && theme ? <MissionMusic playing={themePlaying} src={theme.src} /> : null}
+        {code && themeSrcs.length > 0 ? <MissionMusic playing={themePlaying} srcs={themeSrcs} /> : null}
         <p className="sr-only">Countdown boom sound: CountDownBoom.flac Copyright 2013 Iwan Gabovitch, CC-BY 3.0</p>
         {code ? (
           <HostMenu open={menuOpen} onOpenChange={setMenuOpen}>

@@ -28,19 +28,35 @@ const GAME_TRACKS: Record<string, MissionTrack> = {
   pictures: MISSION_TRACKS.pink,
 };
 
+const LOBBY_TRACKS: MissionTrack[] = [
+  MISSION_TRACKS.long,
+  MISSION_TRACKS.secret,
+  MISSION_TRACKS.pink,
+  MISSION_TRACKS.tooLittle,
+];
+
 export function missionTrack(
   phase: RoomPhase,
   room: Room | null,
   game: Round2Game | null,
 ): MissionTrack | null {
-  if (phase === "lobby") return MISSION_TRACKS.long;
-  if (phase === "briefing" || phase === "names") return MISSION_TRACKS.original;
-  if (phase === "round1") return MISSION_TRACKS.secret;
-  if (phase === "round3" && game?.id === "dice") return MISSION_TRACKS.long;
-  if (phase !== "round3" || !game?.timerSeconds) return null;
+  return missionTracks(phase, room, game)[0] ?? null;
+}
+
+export function missionTracks(
+  phase: RoomPhase,
+  room: Room | null,
+  game: Round2Game | null,
+): MissionTrack[] {
+  if (phase === "lobby") return LOBBY_TRACKS;
+  if (phase === "briefing" || phase === "names") return [MISSION_TRACKS.original];
+  if (phase === "round1") return [MISSION_TRACKS.secret];
+  if (phase === "round3" && game?.id === "dice") return [MISSION_TRACKS.long];
+  if (phase !== "round3" || !game?.timerSeconds) return [];
   if (game.id === "pictionary") {
-    if (!room) return PICTIONARY_TRACKS[0];
-    return PICTIONARY_TRACKS[currentPictionaryIndex(room, game)] ?? MISSION_TRACKS.pink;
+    if (!room) return [PICTIONARY_TRACKS[0]];
+    return [PICTIONARY_TRACKS[currentPictionaryIndex(room, game)] ?? MISSION_TRACKS.pink];
   }
-  return GAME_TRACKS[game.id] ?? null;
+  const track = GAME_TRACKS[game.id];
+  return track ? [track] : [];
 }
