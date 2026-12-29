@@ -188,11 +188,28 @@ export function timerInPlay(timer: Room["timer"]): boolean {
   return timer.running || (timer.remainingMs > 0 && timer.remainingMs < timer.durationMs);
 }
 
-/** Scoring stays hidden until the game's clock ends. Games without a clock can be scored right away. */
+export function diceIdleTimer(): NonNullable<Room["timer"]> {
+  return {
+    durationMs: 0,
+    remainingMs: 0,
+    running: false,
+    startedAt: null,
+    ended: false,
+  };
+}
+
+export function diceRollRunning(room: Room | null | undefined, game: Round2Game | null): boolean {
+  return game?.id === "dice" && Boolean(room?.timer?.running);
+}
+
+/** Scoring stays hidden until the game's clock ends, or until dice roll is ended. */
 export function round2ScoringReady(room: Room, game: Round2Game | null): boolean {
   if (!game) return false;
-  if (!game.timerSeconds || room.timer?.ended) return true;
   const result = room.round2?.[game.id];
+  if (game.id === "dice") {
+    return Boolean(room.timer?.ended || result?.granted);
+  }
+  if (!game.timerSeconds || room.timer?.ended) return true;
   return Boolean(result?.granted || result?.pictionaryRoundGranted);
 }
 

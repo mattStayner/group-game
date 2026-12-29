@@ -35,6 +35,7 @@ import {
   currentRound2Game,
   danceMatched,
   doubleCountFor,
+  diceIdleTimer,
   gamesAreOpen,
   handshakeTarget,
   huntPickCount,
@@ -618,7 +619,11 @@ async function prepareGame(code: string, gameIndex: number) {
     [`rooms/${code}/round`]: 3,
     [`rooms/${code}/gameIndex`]: gameIndex,
     [`rooms/${code}/prompt`]: game.title,
-    [`rooms/${code}/timer`]: game.timerSeconds ? timerWrite(idleTimer(game.timerSeconds)) : null,
+    [`rooms/${code}/timer`]: game.timerSeconds
+      ? timerWrite(idleTimer(game.timerSeconds))
+      : game.id === "dice"
+        ? timerWrite(diceIdleTimer())
+        : null,
     [`rooms/${code}/danceDone`]: null,
     [`rooms/${code}/huntOpen`]: null,
   };
@@ -746,6 +751,38 @@ export async function nextPictionaryRound(code: string) {
   const nextIndex = currentPictionaryIndex(room, game) + 1;
   if (nextIndex >= pictionaryRoundCount(game)) throw new Error("Pictionary is finished.");
   await startDrawing(code, game, nextIndex);
+}
+
+function requireDiceGame(room: Room) {
+  requireOpenGames(room);
+  const game = currentRound2Game(room);
+  if (game?.id !== "dice") throw new Error("This is not dice roll.");
+  if (room.round2?.dice?.granted) throw new Error("Intel for this game is already out.");
+  return game;
+}
+
+export async function startDiceRoll(code: string) {
+  const room = await readRoom(code);
+  requireDiceGame(room);
+  await set(ref(database(), `rooms/${code}/timer`), {
+    durationMs: 0,
+    remainingMs: 0,
+    running: true,
+    startedAt: Date.now(),
+    ended: false,
+  });
+}
+
+export async function endDiceRoll(code: string) {
+  const room = await readRoom(code);
+  requireDiceGame(room);
+  if (!room.timer?.running) return;
+  await set(ref(database(), `rooms/${code}/timer`), {
+    durationMs: 0,
+    remainingMs: 0,
+    running: false,
+    ended: true,
+  });
 }
 
 export async function startGameTimer(code: string) {

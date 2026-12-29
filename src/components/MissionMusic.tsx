@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-export function MissionMusic({ playing }: { playing: boolean }) {
+export function MissionMusic({ playing, src }: { playing: boolean; src: string }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [blocked, setBlocked] = useState(false);
 
@@ -8,12 +8,16 @@ export function MissionMusic({ playing }: { playing: boolean }) {
     const audio = audioRef.current;
     if (!audio) return undefined;
     audio.loop = true;
+    if (audio.getAttribute("src") !== src) {
+      audio.src = src;
+    }
     if (!playing) {
       audio.pause();
       setBlocked(false);
       return undefined;
     }
 
+    audio.currentTime = 0;
     let cancelled = false;
     const start = () => {
       void audio.play().then(() => {
@@ -25,11 +29,19 @@ export function MissionMusic({ playing }: { playing: boolean }) {
       });
     };
 
+    const restart = () => {
+      if (!playing || cancelled) return;
+      audio.currentTime = 0;
+      start();
+    };
+    audio.addEventListener("ended", restart);
+
     start();
     return () => {
       cancelled = true;
+      audio.removeEventListener("ended", restart);
     };
-  }, [playing]);
+  }, [playing, src]);
 
   useEffect(() => {
     if (!playing || !blocked) return undefined;
@@ -57,7 +69,7 @@ export function MissionMusic({ playing }: { playing: boolean }) {
     <>
       <audio
         ref={audioRef}
-        src="/mission_impossible.m4a"
+        src={src}
         loop
         preload="auto"
         data-testid="mission-audio"

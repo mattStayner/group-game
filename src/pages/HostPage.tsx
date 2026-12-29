@@ -10,12 +10,15 @@ import { HostBombTimer } from "../components/HostBombTimer";
 import { PhotoSlideshow } from "../components/PhotoSlideshow";
 import { AWARD_SHOWS, GAME_TITLE, PHASE_PROMPTS, PICTURE_SLIDES, PODIUM_PLACES, ROUND1_TIMER_SECONDS, ROUND2_GAMES, THANK_YOU_MESSAGE, VOTE_CATEGORIES, missionBriefing, round1HostBrief, round2HostDanceBrief, round2SelectBrief } from "../lib/content";
 import { emulatorMode } from "../lib/firebase";
+import { stopCountdownBoom } from "../lib/bombAudio";
+import { missionTrack } from "../lib/missionMusic";
 import {
   accuracyNames,
   autoAwardStep,
   awardShowAt,
   currentPictionaryIndex,
   currentRound2Game,
+  diceRollRunning,
   nextAwardStep,
   pictionaryRoundCount,
   placeNames,
@@ -27,6 +30,7 @@ import {
   rowValue,
   teamIdsOf,
   timerInPlay,
+  timerRemainingMs,
   unusedBookNames,
 } from "../lib/game";
 import { compressSelfie } from "../lib/photo";
@@ -46,9 +50,11 @@ import {
   nextPictionaryRound,
   registeredPlayers,
   removeLobbyPlayer,
+  endDiceRoll,
   resetDance,
   resetGameTimer,
   setDancePlaying,
+  startDiceRoll,
   setPlayerPhoto,
   startRound,
   toggleRound2WinnerTeam,
@@ -346,6 +352,7 @@ export function HostPage() {
   const [panel, setPanel] = useState<"players" | "scoring" | null>(null);
   const [confirm, setConfirm] = useState<ConfirmPrompt | null>(null);
   const [pictureSlide, setPictureSlide] = useState(0);
+  const [clockNow, setClockNow] = useState(() => Date.now());
   const { room, error: roomError } = useRoom(code);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const photoTargetRef = useRef<string | null>(null);
@@ -401,8 +408,24 @@ export function HostPage() {
   const scoringReady = scoringOpen && Boolean(room && round2ScoringReady(room, game));
   const clockLive = scoringOpen && timerInPlay(room?.timer);
   const clockCounting = Boolean(room?.timer?.running) && (phase === "round1" || (phase === "round3" && Boolean(game?.timerSeconds)));
+  const clockRemaining = room?.timer ? timerRemainingMs(room.timer, clockNow) : 0;
+  const diceLive = diceRollRunning(room, game);
   const pictureReveal = phase === "round3" && game?.id === "pictures" && scoringReady;
   const danceOpen = phase === "round2" && !room?.danceDone;
+  const theme = missionTrack(phase, room, game);
+  const themePlaying = Boolean(room) && Boolean(theme) && (phase === "lobby" || phase === "briefing" || phase === "names" || (clockCounting && clockRemaining > 0) || diceLive);
+
+  useEffect(() => {
+    if (!clockCounting) return undefined;
+    setClockNow(Date.now());
+    const id = window.setInterval(() => setClockNow(Date.now()), 100);
+    return () => window.clearInterval(id);
+  }, [clockCounting]);
+
+  useEffect(() => {
+    if (phase === "round1" || (phase === "round3" && Boolean(game?.timerSeconds))) return;
+    stopCountdownBoom();
+  }, [game?.timerSeconds, phase]);
 
   // Phones cannot hear the TV's audio element, so the room tells their dolls when to dance.
   useEffect(() => {
@@ -527,7 +550,13 @@ export function HostPage() {
       return;
     }
     if (phase === "round3" && game && !round2GameReady(room, game)) {
-      setError(scoringReady ? "Mark the winners and send intel to start the next game." : "Finish the clock, then mark the winners.");
+      setError(
+        scoringReady
+          ? "Mark the winners and send intel to start the next game."
+          : game.id === "dice"
+            ? "Tap End when the dice roll is done, then mark finish order."
+            : "Finish the clock, then mark the winners.",
+      );
       return;
     }
     setError(null);
@@ -545,7 +574,8 @@ export function HostPage() {
         <p className="brand"><Matryoshka />{GAME_TITLE}</p>
         <p className="role">Host TV</p>
         {emulatorMode ? <p className="badge">Local emulator</p> : null}
-        {code ? <MissionMusic playing={Boolean(room) && (phase === "lobby" || phase === "briefing" || phase === "names" || clockCounting)} /> : null}
+        {code && theme ? <MissionMusic playing={themePlaying} src={theme.src} /> : null}
+        <p className="sr-only">Countdown boom sound: CountDownBoom.flac Copyright 2013 Iwan Gabovitch, CC-BY 3.0</p>
         {code ? (
           <HostMenu open={menuOpen} onOpenChange={setMenuOpen}>
             {phase !== "lobby" ? (
@@ -852,6 +882,29 @@ export function HostPage() {
                 {game.timerSeconds && code ? (
                   <HostBombTimer code={code} timer={room?.timer} durationSeconds={game.timerSeconds} />
                 ) : null}
+                {game.id === "dice" && code ? (
+                  <div className="dice-controls">
+                    {diceLive ? (
+                      <button
+                        type="button"
+                        data-testid="dice-end"
+                        disabled={busy}
+                        onClick={() => void run(() => endDiceRoll(code))}
+                      >
+                        End
+                      </button>
+                    ) : room?.round2?.dice?.granted ? null : (
+                      <button
+                        type="button"
+                        data-testid="dice-start"
+                        disabled={busy}
+                        onClick={() => void run(() => startDiceRoll(code))}
+                      >
+                        Start
+                      </button>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -898,7 +951,10 @@ export function HostPage() {
                   type="button"
                   className="secondary"
                   data-testid="timer-reset"
-                  onClick={() => void run(() => resetGameTimer(code))}
+                  onClick={() => {
+                    stopCountdownBoom();
+                    void run(() => resetGameTimer(code));
+                  }}
                 >
                   Reset clock
                 </button>

@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { timerInPlay, timerRemainingMs } from "../lib/game";
-import { playAirHorn, startBombTicks, stopBombTicks, unlockBombAudio } from "../lib/bombAudio";
+import {
+  COUNTDOWN_LEAD_MS,
+  loadCountdownBoom,
+  pauseCountdownBoom,
+  playCountdownBoom,
+  startBombTicks,
+  stopBombTicks,
+  stopCountdownBoom,
+  unlockBombAudio,
+} from "../lib/bombAudio";
 import { endGameTimer, pauseGameTimer, resetGameTimer, startGameTimer } from "../lib/rooms";
 import type { RoomTimer } from "../types";
 import { SpyClock } from "./SpyClock";
@@ -17,13 +26,14 @@ export function HostBombTimer({
   silent?: boolean;
 }) {
   const [now, setNow] = useState(() => Date.now());
-  const horned = useRef(false);
-  const sawRunning = useRef(false);
+  const timerRef = useRef(timer);
+  timerRef.current = timer;
   const durationMs = timer?.durationMs || durationSeconds * 1000;
   const remaining = timer ? timerRemainingMs(timer, now) : durationMs;
   const running = Boolean(timer?.running) && remaining > 0;
   const ended = remaining <= 0 && Boolean(timer?.ended || timer?.running || (timer && timer.remainingMs <= 0));
   const live = timerInPlay(timer);
+  const ticking = running && remaining > COUNTDOWN_LEAD_MS;
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 100);
@@ -31,32 +41,70 @@ export function HostBombTimer({
   }, []);
 
   useEffect(() => {
-    if (silent || !running) {
+    void loadCountdownBoom().catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (silent || !ticking) {
       stopBombTicks();
       return undefined;
     }
     startBombTicks(() => timerRemainingMs(timer, Date.now()));
     return () => stopBombTicks();
-  }, [running, silent, timer]);
+  }, [ticking, silent, timer]);
 
   useEffect(() => {
-    if (timer?.running) sawRunning.current = true;
-    if (remaining > 0) {
-      horned.current = false;
-      return;
+    if (!timer) {
+      stopCountdownBoom();
+      return undefined;
     }
+    if (remaining <= 0) return undefined;
+    if (!live) {
+      stopCountdownBoom();
+      return undefined;
+    }
+    if (!running) {
+      pauseCountdownBoom();
+      return undefined;
+    }
+    if (remaining <= COUNTDOWN_LEAD_MS) {
+      void playCountdownBoom((COUNTDOWN_LEAD_MS - remaining) / 1000).catch(() => undefined);
+      return undefined;
+    }
+    stopCountdownBoom();
+    return undefined;
+  }, [live, remaining, running, timer]);
+
+  useEffect(() => {
+    if (!running || remaining > COUNTDOWN_LEAD_MS) return undefined;
+    const unlock = () => {
+      const current = timerRef.current;
+      const left = current ? timerRemainingMs(current, Date.now()) : 0;
+      void unlockBombAudio().then(() => {
+        if (left > 0 && left <= COUNTDOWN_LEAD_MS) {
+          void playCountdownBoom((COUNTDOWN_LEAD_MS - left) / 1000).catch(() => undefined);
+        }
+      });
+    };
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, [remaining > COUNTDOWN_LEAD_MS, running]);
+
+  useEffect(() => {
+    if (remaining > 0) return;
     if (!timer) return;
-    if (!silent && !horned.current && sawRunning.current) {
-      horned.current = true;
-      playAirHorn();
-    }
     if (timer.running || (!timer.ended && timer.remainingMs <= 0)) {
       void endGameTimer(code).catch(() => undefined);
     }
-  }, [code, remaining, silent, timer]);
+  }, [code, remaining, timer]);
 
   async function start() {
-    if (!silent) await unlockBombAudio();
+    await unlockBombAudio();
+    await loadCountdownBoom().catch(() => undefined);
     await startGameTimer(code);
   }
 
@@ -74,12 +122,28 @@ export function HostBombTimer({
           </button>
         )}
         {live ? (
-          <button type="button" className="secondary" data-testid="timer-finish" onClick={() => void endGameTimer(code, true)}>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="timer-finish"
+            onClick={() => {
+              stopCountdownBoom();
+              void endGameTimer(code, true);
+            }}
+          >
             Finish early
           </button>
         ) : null}
         {live || ended ? (
-          <button type="button" className="secondary" data-testid="timer-reset" onClick={() => void resetGameTimer(code)}>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="timer-reset"
+            onClick={() => {
+              stopCountdownBoom();
+              void resetGameTimer(code);
+            }}
+          >
             Reset
           </button>
         ) : null}

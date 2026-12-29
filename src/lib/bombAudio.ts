@@ -1,6 +1,16 @@
+/** CountDownBoom.flac Copyright 2013 Iwan Gabovitch, CC-BY 3.0 */
+export const COUNTDOWN_BOOM_SRC = "/countdown_boom.wav";
+export const COUNTDOWN_LEAD_MS = 15_000;
+
 let context: AudioContext | null = null;
 let tickTimer: number | null = null;
 let ticking = false;
+let boomBuffer: AudioBuffer | null = null;
+let boomLoad: Promise<AudioBuffer> | null = null;
+let boomSource: AudioBufferSourceNode | null = null;
+let boomPlaying = false;
+let boomStarting = false;
+let boomRequest = 0;
 
 function audio(): AudioContext {
   if (!context) context = new AudioContext();
@@ -10,6 +20,72 @@ function audio(): AudioContext {
 export async function unlockBombAudio(): Promise<void> {
   const ctx = audio();
   if (ctx.state === "suspended") await ctx.resume();
+}
+
+export async function loadCountdownBoom(): Promise<void> {
+  if (boomBuffer) return;
+  if (!boomLoad) {
+    boomLoad = (async () => {
+      const ctx = audio();
+      const response = await fetch(COUNTDOWN_BOOM_SRC);
+      boomBuffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      return boomBuffer;
+    })().catch((err: unknown) => {
+      boomLoad = null;
+      throw err;
+    });
+  }
+  await boomLoad;
+}
+
+function stopBoomSource(): void {
+  if (!boomSource) return;
+  boomSource.onended = null;
+  try {
+    boomSource.stop();
+  } catch {
+    // Already stopped.
+  }
+  boomSource.disconnect();
+  boomSource = null;
+  boomPlaying = false;
+}
+
+export async function playCountdownBoom(offsetSeconds: number): Promise<void> {
+  if (boomPlaying || boomStarting) return;
+  boomStarting = true;
+  const request = boomRequest;
+  try {
+    await unlockBombAudio();
+    await loadCountdownBoom();
+    if (request !== boomRequest || boomPlaying || !boomBuffer) return;
+    const ctx = audio();
+    const offset = Math.min(Math.max(0, offsetSeconds), Math.max(0, boomBuffer.duration - 0.05));
+    const source = ctx.createBufferSource();
+    source.buffer = boomBuffer;
+    source.connect(ctx.destination);
+    source.onended = () => {
+      if (boomSource === source) {
+        boomSource = null;
+        boomPlaying = false;
+      }
+    };
+    boomSource = source;
+    boomPlaying = true;
+    source.start(0, offset);
+  } finally {
+    boomStarting = false;
+  }
+}
+
+export function pauseCountdownBoom(): void {
+  boomRequest += 1;
+  stopBoomSource();
+}
+
+export function stopCountdownBoom(): void {
+  boomRequest += 1;
+  stopBoomSource();
 }
 
 function beep(frequency: number, duration: number, type: OscillatorType, gainValue: number) {
@@ -54,26 +130,5 @@ export function stopBombTicks(): void {
   if (tickTimer !== null) {
     window.clearTimeout(tickTimer);
     tickTimer = null;
-  }
-}
-
-export function playAirHorn(): void {
-  const ctx = audio();
-  const now = ctx.currentTime;
-  const freqs = [370, 466, 554];
-  for (const frequency of freqs) {
-    const oscillator = ctx.createOscillator();
-    const gain = ctx.createGain();
-    oscillator.type = "sawtooth";
-    oscillator.frequency.setValueAtTime(frequency, now);
-    oscillator.frequency.linearRampToValueAtTime(frequency * 0.92, now + 1.15);
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.18, now + 0.04);
-    gain.gain.setValueAtTime(0.18, now + 0.85);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
-    oscillator.connect(gain);
-    gain.connect(ctx.destination);
-    oscillator.start(now);
-    oscillator.stop(now + 1.25);
   }
 }
